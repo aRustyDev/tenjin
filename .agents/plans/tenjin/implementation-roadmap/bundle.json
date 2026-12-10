@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "kind": "roadmap",
+  "application_id": "app-tenjin",
+  "environment": "production",
+  "inputs": [
+    "../SPEC.md",
+    "../PRD.md",
+    "../FEATURES.md",
+    "../worker-seams/index.md",
+    "../seams/bundle.json"
+  ],
+  "artifacts": [
+    "index.md"
+  ]
+}

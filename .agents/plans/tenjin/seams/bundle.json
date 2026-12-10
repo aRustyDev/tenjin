@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "kind": "seams",
+  "application_id": "app-tenjin",
+  "environment": "production",
+  "inputs": [
+    "../PRD.md",
+    "../SPEC.md",
+    "../research/mlflow.md"
+  ],
+  "artifacts": [
+    "index.md",
+    "deployment.html",
+    "boundaries.html",
+    "blocks.html",
+    "blueprint-track.html",
+    "blueprint-upload.html",
+    "blueprint-register.html",
+    "blueprint-load.html",
+    "blueprint-search.html",
+    "blueprint-webhook.html",
+    "blueprint-settings.html",
+    "blueprint-assistant.html",
+    "blueprint-export.html"
+  ]
+}
