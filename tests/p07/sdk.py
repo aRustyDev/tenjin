@@ -1,4 +1,6 @@
 import pathlib
+import hashlib
+import os
 import sys
 import tempfile
 
@@ -24,3 +26,23 @@ with tempfile.TemporaryDirectory() as directory:
     assert [(item.path, item.is_dir) for item in repo.list_artifacts("nested")] == [("nested/sample.txt", False)]
     repo._download_file("nested/sample.txt", str(dest))
     assert dest.read_bytes() == src.read_bytes()
+
+    if os.environ.get("P03_LARGE") == "1":
+        # Fixed content and distinct hashes make the fixture reproducible.
+        for size in (0, 128 * 1024 * 1024):
+            src = pathlib.Path(directory) / f"p03-{size}.bin"
+            dest = pathlib.Path(directory) / f"p03-{size}.download"
+            chunk = bytes(range(256)) * 4096
+            with src.open("wb") as handle:
+                for _ in range(size // len(chunk)):
+                    handle.write(chunk)
+            repo.log_artifact(str(src), "proof")
+            repo._download_file(f"proof/{src.name}", str(dest))
+            def digest(path):
+                value = hashlib.sha256()
+                with path.open("rb") as handle:
+                    for part in iter(lambda: handle.read(1024 * 1024), b""):
+                        value.update(part)
+                return value.hexdigest()
+            assert digest(src) == digest(dest)
+            print(f"P03 fixture {size} bytes sha256 {digest(src)}")

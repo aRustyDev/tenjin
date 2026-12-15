@@ -7,6 +7,7 @@ import core from '../../workers/core/index.mjs';
 import transfer from '../../workers/artifacts/transfer.mjs';
 import { signGrant, verifyGrant } from '../../workers/artifacts/grant.mjs';
 import { startStorage } from './storage.mjs';
+import { reconcileUpload } from '../../workers/core/artifacts.mjs';
 
 test('signed delegation and direct artifact bytes stay scoped', async () => {
   const storage = await startStorage();
@@ -60,6 +61,70 @@ test('signed delegation and direct artifact bytes stay scoped', async () => {
     assert.equal((await call('POST', '/api/2.0/mlflow-artifacts/mpu/abort/' + root, { path: 'abort.txt', upload_id: abortCreate.upload_id })).status, 200);
     assert.equal((await call('POST', '/api/2.0/mlflow-artifacts/mpu/abort/' + root, { path: 'abort.txt', upload_id: abortCreate.upload_id })).status, 200);
     assert.equal((await call('GET', '/api/2.0/mlflow-artifacts/presigned/' + root + '/abort.txt')).status, 404);
+    // R2 commits, but Core loses the reply and the SDK subsequently tries to abort.
+    const recoveryCreate = await (await call('POST', '/api/2.0/mlflow-artifacts/mpu/create/' + root, { path: 'recover.txt', num_parts: 1 })).json();
+    await assert.rejects(fetch(recoveryCreate.credentials[0].url, { method: 'PUT', headers: { 'x-fixture-interrupt': '1' }, body: 'interrupted' }));
+    const recoveryPut = await fetch(recoveryCreate.credentials[0].url, { method: 'PUT', body: 'recover me' });
+    const recoveryBody = { path: 'recover.txt', upload_id: recoveryCreate.upload_id, parts: [{ part_number: 1, etag: recoveryPut.headers.get('etag') }] };
+    const liveTransfer = env.TRANSFER;
+    let dropped = false;
+    env.TRANSFER = { async fetch(request) {
+      const action = (await request.clone().json()).action;
+      const response = await liveTransfer.fetch(request);
+      if (action === 'complete' && !dropped) { dropped = true; throw Error('lost reply'); }
+      return response;
+    } };
+    assert.equal((await call('POST', '/api/2.0/mlflow-artifacts/mpu/complete/' + root, recoveryBody)).status, 503);
+    assert.equal((await call('POST', '/api/2.0/mlflow-artifacts/mpu/abort/' + root, { path: 'recover.txt', upload_id: recoveryCreate.upload_id })).status, 409);
+    assert.equal((await call('GET', '/api/2.0/mlflow-artifacts/presigned/' + root + '/recover.txt')).status, 404);
+    const identity = { id: 'fixture', digest, run: 'run1', experiment: 'alpha', role: 'upload' };
+    assert.equal((await reconcileUpload(env, identity, recoveryCreate.upload_id)).status, 409);
+    sqlite.prepare('UPDATE artifact_uploads SET claim_expires_at = 0 WHERE upload_id = ?').run(recoveryCreate.upload_id);
+    const inspectedTransfer = env.TRANSFER;
+    env.TRANSFER = { async fetch(request) {
+      if ((await request.clone().json()).action === 'inspect') return Response.json({ state: 'complete', writeId: 'different', size: 10 });
+      return inspectedTransfer.fetch(request);
+    } };
+    assert.equal((await reconcileUpload(env, identity, recoveryCreate.upload_id)).status, 409);
+    assert.equal(sqlite.prepare('SELECT state FROM artifact_uploads WHERE upload_id = ?').get(recoveryCreate.upload_id).state, 'completing');
+    sqlite.prepare('UPDATE artifact_uploads SET claim_expires_at = 0 WHERE upload_id = ?').run(recoveryCreate.upload_id);
+    env.TRANSFER = { async fetch(request) {
+      const isInspect = (await request.clone().json()).action === 'inspect';
+      const response = await inspectedTransfer.fetch(request);
+      if (isInspect) sqlite.prepare('UPDATE artifact_uploads SET claim_fence = claim_fence + 1 WHERE upload_id = ?').run(recoveryCreate.upload_id);
+      return response;
+    } };
+    assert.equal((await reconcileUpload(env, identity, recoveryCreate.upload_id)).status, 503);
+    assert.equal(sqlite.prepare('SELECT state FROM artifact_uploads WHERE upload_id = ?').get(recoveryCreate.upload_id).state, 'completing');
+    sqlite.prepare('UPDATE artifact_uploads SET claim_expires_at = 0 WHERE upload_id = ?').run(recoveryCreate.upload_id);
+    env.TRANSFER = { async fetch(request) {
+      const isInspect = (await request.clone().json()).action === 'inspect';
+      const response = await inspectedTransfer.fetch(request);
+      if (isInspect) sqlite.prepare('UPDATE artifact_uploads SET claim_expires_at = 0 WHERE upload_id = ?').run(recoveryCreate.upload_id);
+      return response;
+    } };
+    assert.equal((await reconcileUpload(env, identity, recoveryCreate.upload_id)).status, 503);
+    assert.equal(sqlite.prepare('SELECT state FROM artifact_uploads WHERE upload_id = ?').get(recoveryCreate.upload_id).state, 'completing');
+    env.TRANSFER = inspectedTransfer;
+    assert.deepEqual(await (await reconcileUpload(env, identity, recoveryCreate.upload_id)).json(), { state: 'available' });
+    assert.equal(sqlite.prepare('SELECT claim_fence FROM artifact_uploads WHERE upload_id = ?').get(recoveryCreate.upload_id).claim_fence, 6);
+    const recovered = await (await call('GET', '/api/2.0/mlflow-artifacts/presigned/' + root + '/recover.txt')).json();
+    assert.equal(await (await fetch(recovered.url)).text(), 'recover me');
+    assert.equal((await reconcileUpload(env, identity, recoveryCreate.upload_id)).status, 200);
+    const operatorPath = '/internal/artifacts/reconcile/' + recoveryCreate.upload_id;
+    assert.equal((await core.fetch(new Request('http://core.local' + operatorPath, { method: 'POST', headers: { authorization: `Bearer ${token}` } }), env)).status, 200);
+    assert.equal((await call('POST', operatorPath)).status, 404);
+    env.TRANSFER = liveTransfer;
+    // A later reservation remains the visible generation even if the older one completes last.
+    const first = await (await call('POST', '/api/2.0/mlflow-artifacts/mpu/create/' + root, { path: 'race.txt', num_parts: 1 })).json();
+    const second = await (await call('POST', '/api/2.0/mlflow-artifacts/mpu/create/' + root, { path: 'race.txt', num_parts: 1 })).json();
+    for (const [candidate, bytes] of [[second, 'new'], [first, 'old']]) {
+      const uploaded = await fetch(candidate.credentials[0].url, { method: 'PUT', body: bytes });
+      const body = { path: 'race.txt', upload_id: candidate.upload_id, parts: [{ part_number: 1, etag: uploaded.headers.get('etag') }] };
+      assert.equal((await call('POST', '/api/2.0/mlflow-artifacts/mpu/complete/' + root, body)).status, 200);
+    }
+    const winner = await (await call('GET', '/api/2.0/mlflow-artifacts/presigned/' + root + '/race.txt')).json();
+    assert.equal(await (await fetch(winner.url)).text(), 'new');
     storage.advance(61000);
     assert.equal((await fetch(upload.credentials[0].url, { method: 'PUT', body: 'bad' })).status, 403);
     assert.equal((await call('PUT', '/api/2.0/mlflow-artifacts/artifacts/' + root + '/anything')).status, 404);

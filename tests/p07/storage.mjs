@@ -5,6 +5,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 export async function startStorage() {
   const uploads = new Map();
   const objects = new Map();
+  const metadata = new Map();
   const secret = crypto.getRandomValues(new Uint8Array(32));
   let clockOffset = 0;
   const now = () => Date.now() + clockOffset;
@@ -23,8 +24,14 @@ export async function startStorage() {
       const upload = uploads.get(pieces[1]);
       const part = Number(pieces[2]);
       if (!upload || !Number.isSafeInteger(part) || part < 1 || part > upload.numParts) { response.writeHead(404).end(); return; }
+      if (request.headers['x-fixture-interrupt'] === '1') { request.destroy(); return; }
       const chunks = [];
-      for await (const chunk of request) chunks.push(chunk);
+      try {
+        for await (const chunk of request) chunks.push(chunk);
+      } catch {
+        response.destroy();
+        return;
+      }
       const data = Buffer.concat(chunks);
       const etag = createHmac('sha256', secret).update(data).digest('hex');
       upload.parts.set(part, { data, etag });
@@ -48,8 +55,8 @@ export async function startStorage() {
     const action = new URL(request.url).pathname.slice(1);
     const operation = await request.json();
     if (action === 'create') {
-      uploads.set(operation.uploadId, { key: operation.key, numParts: operation.numParts, parts: new Map() });
-      return Response.json({});
+      uploads.set(operation.uploadId, { key: operation.key, numParts: operation.numParts, parts: new Map(), writeId: operation.writeId });
+      return Response.json({ providerUploadId: operation.uploadId });
     }
     if (action === 'issue') {
       const upload = uploads.get(operation.uploadId);
@@ -63,6 +70,7 @@ export async function startStorage() {
       if (parts.some((part, index) => !part || part.etag !== operation.parts[index].etag)) return new Response(null, { status: 409 });
       const data = Buffer.concat(parts.map(part => part.data));
       objects.set(operation.key.split('/').at(-1), data);
+      metadata.set(operation.key, { writeId: upload.writeId, size: data.length });
       uploads.delete(operation.uploadId);
       return Response.json({ size: data.length });
     }
@@ -71,6 +79,10 @@ export async function startStorage() {
       if (!upload || upload.key !== operation.key) return new Response(null, { status: 409 });
       uploads.delete(operation.uploadId);
       return Response.json({});
+    }
+    if (action === 'inspect') {
+      const item = metadata.get(operation.key);
+      return Response.json(item ? { state: 'complete', ...item } : { state: 'unknown' });
     }
     if (action === 'download') {
       const id = operation.key.split('/').at(-1);

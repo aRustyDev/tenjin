@@ -116,12 +116,14 @@ export async function artifactRequest(request, env, digest) {
       .bind(uploadId, target.experiment, target.run, target.path, key, input.num_parts,
         digest, now, target.experiment, 'upload', target.run, target.experiment).run();
     if (!inserted.meta.changes) return denied();
-    const initialized = await invoke(env, identity, 'create', resource, { uploadId, key, numParts: input.num_parts });
+    const initialized = await invoke(env, identity, 'create', resource, { uploadId, key, numParts: input.num_parts, writeId: uploadId });
     if (!initialized.ok) return unavailable();
-    const marked = await env.DB.prepare(`UPDATE artifact_uploads SET state = 'uploading' WHERE upload_id = ? AND state = 'reserved' AND ${permission}`)
-      .bind(uploadId, digest, Math.floor(Date.now() / 1000), target.experiment, 'upload').run();
+    const created = await initialized.json();
+    if (typeof created.providerUploadId !== 'string' || !created.providerUploadId) return unavailable();
+    const marked = await env.DB.prepare(`UPDATE artifact_uploads SET state = 'uploading', provider_upload_id = ? WHERE upload_id = ? AND state = 'reserved' AND ${permission}`)
+      .bind(created.providerUploadId, uploadId, digest, Math.floor(Date.now() / 1000), target.experiment, 'upload').run();
     if (!marked.meta.changes) return denied();
-    const issued = await invoke(env, identity, 'issue', resource, { uploadId, key, numParts: input.num_parts });
+    const issued = await invoke(env, identity, 'issue', resource, { uploadId, providerUploadId: created.providerUploadId, key, numParts: input.num_parts });
     if (!issued.ok) return unavailable();
     const result = await issued.json();
     return Response.json({ upload_id: uploadId, credentials: result.credentials });
@@ -149,13 +151,50 @@ export async function artifactRequest(request, env, digest) {
     if (row.state === 'available') return row.parts === JSON.stringify(parts) ? Response.json({}) : error(409, 'INVALID_STATE', 'Conflicting completion');
   }
   const state = action === 'complete' ? 'completing' : 'aborting';
-  const acquired = await env.DB.prepare(`UPDATE artifact_uploads SET state = ?, parts = ? WHERE upload_id = ? AND state = 'uploading' AND ${permission}`)
-    .bind(state, parts ? JSON.stringify(parts) : null, row.upload_id, digest, Math.floor(Date.now() / 1000), target.experiment, 'upload').run();
+  const acquired = await env.DB.prepare(`UPDATE artifact_uploads SET state = ?, parts = ?, claim_fence = claim_fence + 1, claim_expires_at = ? WHERE upload_id = ? AND state = 'uploading' AND ${permission}`)
+    .bind(state, parts ? JSON.stringify(parts) : null, Math.floor(Date.now() / 1000) + 30, row.upload_id, digest, Math.floor(Date.now() / 1000), target.experiment, 'upload').run();
   if (!acquired.meta.changes) return error(409, 'INVALID_STATE', 'Upload is not available');
-  const response = await invoke(env, identity, action, resource, { uploadId: row.upload_id, key: row.object_key, ...(parts ? { parts } : {}) });
+  const response = await invoke(env, identity, action, resource, { uploadId: row.upload_id, providerUploadId: row.provider_upload_id, key: row.object_key, ...(parts ? { parts } : {}) });
   if (!response.ok) return unavailable();
   const result = await response.json();
-  const changed = await env.DB.prepare(`UPDATE artifact_uploads SET state = ?, size = ? WHERE upload_id = ? AND state = ? AND ${permission}`)
-    .bind(action === 'complete' ? 'available' : 'aborted', result.size ?? null, row.upload_id, state, digest, Math.floor(Date.now() / 1000), target.experiment, 'upload').run();
+  if (action === 'complete') {
+    const verification = await invoke(env, identity, 'inspect', resource, { uploadId: row.upload_id, providerUploadId: row.provider_upload_id, key: row.object_key });
+    if (!verification.ok) return unavailable();
+    const observed = await verification.json();
+    if (observed.state !== 'complete' || observed.writeId !== row.upload_id || !Number.isSafeInteger(observed.size) || observed.size < 0 || observed.size !== result.size) return unavailable();
+  }
+  const changed = await env.DB.prepare(`UPDATE artifact_uploads SET state = ?, size = ?, claim_expires_at = NULL WHERE upload_id = ? AND state = ? AND claim_fence = ? AND claim_expires_at > ? AND ${permission}`)
+    .bind(action === 'complete' ? 'available' : 'aborted', result.size ?? null, row.upload_id, state, row.claim_fence + 1, Math.floor(Date.now() / 1000), digest, Math.floor(Date.now() / 1000), target.experiment, 'upload').run();
   return changed.meta.changes ? Response.json({}) : unavailable();
+}
+
+// Explicit private operator entry point; caller supplies a verified upload identity.
+export async function reconcileUpload(env, identity, uploadId) {
+  const now = Math.floor(Date.now() / 1000);
+  if (!identity || identity.role !== 'upload') return denied();
+  const authorized = await env.DB.prepare(`SELECT c.id FROM credentials c JOIN permissions p ON p.credential_id = c.id
+    WHERE c.id = ? AND c.digest = ? AND c.revoked = 0 AND c.expires_at > ? AND p.experiment_id = ? AND p.action = 'upload'`)
+    .bind(identity.id, identity.digest, now, identity.experiment).first();
+  if (!authorized) return denied();
+  const row = await env.DB.prepare(`SELECT * FROM artifact_uploads WHERE upload_id = ?
+    AND experiment_id = ? AND run_id = ?`).bind(uploadId, identity.experiment, identity.run).first();
+  if (!row) return error(404, 'RESOURCE_DOES_NOT_EXIST', 'Upload not found');
+  if (row.state === 'available' || row.state === 'aborted') return Response.json({ state: row.state });
+  if (row.state !== 'completing') return error(409, 'INVALID_STATE', 'Upload cannot be reconciled');
+  const claimed = await env.DB.prepare(`UPDATE artifact_uploads SET claim_fence = claim_fence + 1, claim_expires_at = ?
+    WHERE upload_id = ? AND state = 'completing' AND claim_fence = ? AND claim_expires_at <= ? AND ${permission}`)
+    .bind(now + 30, uploadId, row.claim_fence, now, identity.digest, now, identity.experiment, 'upload').run();
+  if (!claimed.meta.changes) return error(409, 'INVALID_STATE', 'Upload claim unavailable');
+  const fence = row.claim_fence + 1;
+  const resource = `${row.experiment_id}/${row.run_id}/${row.path}`;
+  const response = await invoke(env, identity, 'inspect', resource, { uploadId, providerUploadId: row.provider_upload_id, key: row.object_key });
+  if (!response.ok) return unavailable();
+  const observed = await response.json();
+  if (observed.state !== 'complete' || observed.writeId !== uploadId || !Number.isSafeInteger(observed.size) || observed.size < 0) {
+    return error(409, 'INVALID_STATE', 'Upload outcome remains uncertain');
+  }
+  const committed = await env.DB.prepare(`UPDATE artifact_uploads SET state = 'available', size = ?, claim_expires_at = NULL
+    WHERE upload_id = ? AND state = 'completing' AND claim_fence = ? AND claim_expires_at > ? AND ${permission}`)
+    .bind(observed.size, uploadId, fence, Math.floor(Date.now() / 1000), identity.digest, Math.floor(Date.now() / 1000), identity.experiment, 'upload').run();
+  return committed.meta.changes ? Response.json({ state: 'available' }) : unavailable();
 }
