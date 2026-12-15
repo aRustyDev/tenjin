@@ -8,6 +8,7 @@ import { DeleteObjectCommand, HeadObjectCommand, ListObjectsV2Command, ListMulti
 import { emptyInventory, preflight } from '../p07-r2/preflight.mjs';
 import { exerciseRegistry } from '../p06/registry.mjs';
 import { validateDestination } from '../p06/destination.mjs';
+import { interruptedPut } from '../p07-r2/interrupted-put.mjs';
 const live = process.env.TENJIN_R2_LIVE === '1';
 const withP06 = process.argv.includes('--p06');
 let journal;
@@ -112,12 +113,45 @@ try {
   const multipart=`/api/2.0/mlflow-artifacts/mpu/`;
   const createdUpload=await call('POST',multipart+'create/'+rootPath,{path:'interrupted.bin',num_parts:1});
   assert.equal(createdUpload.status,200);
-  const partial=await createdUpload.json();
-  const controller=new AbortController(); controller.abort();
-  await assert.rejects(fetch(partial.credentials[0].url,{method:'PUT',body:'partial',signal:controller.signal,redirect:'error'}));
+  let partial=await createdUpload.json();
+  let partialPath='interrupted.bin';
+  if (process.env.TENJIN_P03_MID_TRANSFER === '1') {
+    const original = await db.prepare('SELECT state, provider_upload_id, claim_fence FROM artifact_uploads WHERE upload_id=?').bind(partial.upload_id).first();
+    assert.equal(original.state, 'uploading');
+    assert.ok(original.provider_upload_id);
+    const interrupted = await interruptedPut(partial.credentials[0].url, partial.credentials[0].headers);
+    assert.ok(interrupted.bytesFlushed > 0 && interrupted.bytesFlushed < interrupted.declared);
+    assert.equal((await call('GET',`/api/2.0/mlflow-artifacts/presigned/${rootPath}/interrupted.bin`)).status,404);
+    const retried = await fetch(partial.credentials[0].url,{method:'PUT',body:'retry',redirect:'error'});
+    assert.equal(retried.status,200);
+    assert.equal((await call('GET',`/api/2.0/mlflow-artifacts/presigned/${rootPath}/interrupted.bin`)).status,404);
+    const completion={path:'interrupted.bin',upload_id:partial.upload_id,parts:[{part_number:1,etag:retried.headers.get('etag')}]};
+    assert.equal((await call('POST',multipart+'complete/'+rootPath,completion)).status,200);
+    assert.equal((await call('POST',multipart+'complete/'+rootPath,completion)).status,200);
+    const published=await db.prepare('SELECT state, provider_upload_id, claim_fence, size FROM artifact_uploads WHERE upload_id=?').bind(partial.upload_id).first();
+    assert.equal(published.state,'available');
+    assert.equal(published.provider_upload_id,original.provider_upload_id);
+    assert.ok(published.claim_fence > original.claim_fence);
+    assert.equal(published.size,5);
+    const download=await call('GET',`/api/2.0/mlflow-artifacts/presigned/${rootPath}/interrupted.bin`);
+    assert.equal(download.status,200);
+    const signed=await download.json();
+    validateUrl(signed.url);
+    const recovered=await fetch(signed.url,{headers:signed.headers,redirect:'error'});
+    assert.equal(recovered.status,200);
+    assert.equal(await recovered.text(),'retry');
+    console.log('PASS partial socket write, interrupted request, original receipt retry, guarded completion, replay and content');
+    partialPath='expiry.bin';
+    const expiryUpload=await call('POST',multipart+'create/'+rootPath,{path:partialPath,num_parts:1});
+    assert.equal(expiryUpload.status,200);
+    partial=await expiryUpload.json();
+  } else {
+    const controller=new AbortController(); controller.abort();
+    await assert.rejects(fetch(partial.credentials[0].url,{method:'PUT',body:'partial',signal:controller.signal,redirect:'error'}));
+  }
   const partialPut=await fetch(partial.credentials[0].url,{method:'PUT',body:'retry',redirect:'error'});
   assert.equal(partialPut.status,200);
-  assert.equal((await call('GET',`/api/2.0/mlflow-artifacts/presigned/${rootPath}/interrupted.bin`)).status,404);
+  assert.equal((await call('GET',`/api/2.0/mlflow-artifacts/presigned/${rootPath}/${partialPath}`)).status,404);
   const core=await mf.getWorker('core');
   const expiryPath='/internal/artifacts/expire/'+created.experiment;
   const expire=() => core.fetch(new Request('http://core.internal'+expiryPath,{method:'POST',headers:{authorization:`Bearer ${token}`}}));
@@ -128,7 +162,7 @@ try {
   await db.prepare('UPDATE artifact_uploads SET upload_expires_at=0 WHERE upload_id=?').bind(partial.upload_id).run();
   assert.deepEqual(await (await expire()).json(),{selected:1,aborted:1});
   assert.deepEqual(await (await expire()).json(),{selected:0,aborted:0});
-  assert.equal((await call('POST',multipart+'abort/'+rootPath,{path:'interrupted.bin',upload_id:partial.upload_id})).status,200);
+  assert.equal((await call('POST',multipart+'abort/'+rootPath,{path:partialPath,upload_id:partial.upload_id})).status,200);
   assert.equal((await db.prepare('SELECT state FROM artifact_uploads WHERE upload_id=?').bind(partial.upload_id).first()).state,'aborted');
   console.log('PASS cancelled part request, retry, hidden partial, expiry abort and replay');
   loseComplete = true;
