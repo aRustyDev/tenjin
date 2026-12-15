@@ -1,0 +1,9 @@
+# P01 local MLflow oracle
+
+This fixture records an isolated run against the MLflow 3.18.0 Python SDK and server at upstream revision `ba41106d110b67096384da12b6b85473457598db`. Python 3.12.13 and the hash-locked dependencies in `scripts/p01/requirements.lock` were used. The server and receiver bind to loopback and use a disposable SQLite database. No Cloudflare resources are used.
+
+From the repository root, create a Python 3.12 virtual environment, install the lock with `pip install --require-hashes -r scripts/p01/requirements.lock`, then run `python scripts/p01/oracle.py`. The script regenerates `oracle.json` and `webhooks.json`, terminates the server and receiver, and removes the database and ephemeral encryption key. All fixture values are synthetic. The intentionally public signing key is `tenjin-p01-fixture-secret`.
+
+The run passed server capability discovery, SDK experiment and run creation, parameter, metric and tag readback, model version and alias readback, missing run, duplicate experiment and immutable parameter errors, and signed and unsigned webhook sends and synchronous tests. The recorded discovery-failure experiment shows that the upstream client attempts proxy PUT after a 404 discovery response. Tenjin must reject unsupported proxy traffic as required by its own contract. The server-info values describe the file-backed oracle, and do not qualify an R2 transport.
+
+`webhooks.json` contains four independently verifiable raw body and header records. Signature verification uses the synthetic key, delivery ID, timestamp, and exact body bytes. The receipt covers representative routes and error cases. The complete endpoint matrix, scoped authorization, managed artifact transfer, Tenjin implementation and hosted delivery remain future work. P01 supplies fixtures for those tasks and does not establish those later gates.

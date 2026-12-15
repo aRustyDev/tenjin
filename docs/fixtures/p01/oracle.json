@@ -1,0 +1,94 @@
+{
+  "server_info": {
+    "status": 200,
+    "body": {
+      "store_type": "SqlStore",
+      "workspaces_enabled": false,
+      "trace_archival_enabled": false,
+      "multipart_uploads_enabled": false,
+      "multipart_downloads_enabled": false,
+      "artifact_serving_enabled": true,
+      "skill_content_max_size": 26214400,
+      "skill_content_max_files": 10000,
+      "presigned_upload_run_id_supported": true,
+      "presigned_upload_model_id_supported": true,
+      "model_artifact_presigned_downloads_supported": true,
+      "features_enabled": {
+        "gateway": true,
+        "scheduled_issue_detection": false
+      },
+      "tracking_auth": "",
+      "artifacts_presigned_only": false
+    }
+  },
+  "sdk_readback": {
+    "experiment_id": "1",
+    "run_id": "a51909eccd314cc4b3e58d3635f780c3",
+    "params": {
+      "color": "blue"
+    },
+    "metrics": {
+      "score": 0.5
+    },
+    "tags": {
+      "mlflow.runName": "whimsical-sloth-390",
+      "fixture": "p01"
+    }
+  },
+  "missing_run": {
+    "status": 404,
+    "body": {
+      "error_code": "RESOURCE_DOES_NOT_EXIST",
+      "message": "Run with id=00000000000000000000000000000000 not found",
+      "sqlstate": "KAM00",
+      "error_class": "RESOURCE_NOT_FOUND"
+    }
+  },
+  "duplicate_experiment": {
+    "status": 400,
+    "body": {
+      "error_code": "RESOURCE_ALREADY_EXISTS",
+      "message": "Experiment(name=p01-experiment) already exists. Error: (sqlite3.IntegrityError) UNIQUE constraint failed: experiments.workspace, experiments.name\n[SQL: INSERT INTO experiments (name, workspace, artifact_location, lifecycle_stage, creation_time, last_update_time) VALUES (?, ?, ?, ?, ?, ?)]\n[parameters: ('p01-experiment', 'default', '', 'active', 1797308834265, 1797308834265)]\n(Background on this error at: https://sqlalche.me/e/21/gkpj)",
+      "sqlstate": "KAM00",
+      "error_class": "RESOURCE_ALREADY_EXISTS"
+    }
+  },
+  "immutable_parameter": {
+    "status": 400,
+    "body": {
+      "error_code": "INVALID_PARAMETER_VALUE",
+      "message": "Changing param values is not allowed. Param with key='color' was already logged with value='blue' for run ID='a51909eccd314cc4b3e58d3635f780c3'. Attempted logging new value 'red'.",
+      "sqlstate": "KAM00",
+      "error_class": "INVALID_PARAMETER_VALUE"
+    }
+  },
+  "signed_test": {
+    "success": true,
+    "response_status": 200,
+    "error_message": null
+  },
+  "unsigned_test": {
+    "success": true,
+    "response_status": 200,
+    "error_message": null
+  },
+  "registry_readback": {
+    "model": "p01-model",
+    "version": "1",
+    "alias": "champion"
+  },
+  "failed_discovery": {
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/3.0/mlflow/server-info"
+      },
+      {
+        "method": "PUT",
+        "path": "/api/2.0/mlflow-artifacts/artifacts/root/discovery-failure.txt",
+        "body_utf8": "synthetic artifact"
+      }
+    ],
+    "observation": "Stock SDK falls back to proxy PUT after discovery returns 404."
+  }
+}

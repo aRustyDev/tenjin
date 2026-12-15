@@ -1,0 +1,42 @@
+{
+  "records": [
+    {
+      "case": "signed",
+      "body_utf8": "{\"entity\": \"registered_model\", \"action\": \"created\", \"timestamp\": \"2026-12-15T04:27:14.323858+00:00\", \"data\": {\"name\": \"example_model\", \"tags\": {\"example_key\": \"example_value\"}, \"description\": \"An example registered model\"}}",
+      "headers": {
+        "content-type": "application/json",
+        "x-mlflow-delivery-id": "b0416cff-2c7f-4ecd-9544-d80890b51a7e",
+        "x-mlflow-timestamp": "1797308834",
+        "x-mlflow-signature": "v1,z1cA9gf1I4H4LagwFi3OsGFU0KeYA7/4eluPhZfT4ZM="
+      }
+    },
+    {
+      "case": "unsigned",
+      "body_utf8": "{\"entity\": \"registered_model\", \"action\": \"created\", \"timestamp\": \"2026-12-15T04:27:14.332028+00:00\", \"data\": {\"name\": \"example_model\", \"tags\": {\"example_key\": \"example_value\"}, \"description\": \"An example registered model\"}}",
+      "headers": {
+        "content-type": "application/json",
+        "x-mlflow-delivery-id": "35019ec5-f70a-4cce-b0e9-d99a938fe94f",
+        "x-mlflow-timestamp": "1797308834"
+      }
+    },
+    {
+      "case": "signed",
+      "body_utf8": "{\"entity\": \"registered_model\", \"action\": \"created\", \"timestamp\": \"2026-12-15T04:27:14.337868+00:00\", \"data\": {\"name\": \"p01-model\", \"tags\": {}, \"description\": \"\"}}",
+      "headers": {
+        "content-type": "application/json",
+        "x-mlflow-delivery-id": "3b12d63e-89cb-4b49-a71f-879ea79a7929",
+        "x-mlflow-timestamp": "1797308834",
+        "x-mlflow-signature": "v1,1lMcpExPzdWhmwpewxNEaCZdfvjsqqZ3MBWVvl6Vyk8="
+      }
+    },
+    {
+      "case": "unsigned",
+      "body_utf8": "{\"entity\": \"registered_model\", \"action\": \"created\", \"timestamp\": \"2026-12-15T04:27:14.337798+00:00\", \"data\": {\"name\": \"p01-model\", \"tags\": {}, \"description\": \"\"}}",
+      "headers": {
+        "content-type": "application/json",
+        "x-mlflow-delivery-id": "81bb099a-2f53-40e0-aa9e-83bfa13475c8",
+        "x-mlflow-timestamp": "1797308834"
+      }
+    }
+  ]
+}
