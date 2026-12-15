@@ -83,7 +83,7 @@ test('a read-only credential cannot write within its own resource', async () => 
 test('unsupported routes and unavailable Core fail closed', async () => {
   const { sqlite, call } = setup();
   try {
-    assert.equal((await call('GET', '/api/3.0/mlflow/server-info')).status, 404);
+    assert.equal((await call('GET', '/api/3.0/mlflow/unsupported')).status, 404);
     const response = await gateway.fetch(new Request('http://localhost/api/2.0/mlflow/experiments/get?experiment_id=alpha', { headers: { authorization: `Bearer ${token}` } }), { CORE: { fetch() { throw Error('down'); } } });
     assert.equal(response.status, 503);
   } finally { sqlite.close(); }
