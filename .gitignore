@@ -221,3 +221,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# JavaScript dependencies and local Workers state
+node_modules/
+.wrangler/
