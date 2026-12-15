@@ -46,7 +46,7 @@ else:
                 try:
                     client.log_artifact(run_id, str(source), 'sdk-interruption')
                 except Exception as error:
-                    assert fault.first and fault.fired and fault.yielded, 'planned partial body was not sent'
+                    assert fault.first and fault.fired and fault.yielded and fault.raised, 'planned interruption did not complete'
                     print('PASS SDK reported interrupted part: ' + type(error).__name__)
                 else:
                     raise AssertionError('interrupted upload unexpectedly succeeded')

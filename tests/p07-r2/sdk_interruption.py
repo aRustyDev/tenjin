@@ -12,6 +12,7 @@ class InterruptedPart:
         self.first = False
         self.fired = False
         self.yielded = False
+        self.raised = False
 
     def put(self, url, **kwargs):
         part = parse_qs(urlsplit(url).query).get('partNumber', [''])[0]
@@ -35,6 +36,7 @@ class InterruptedPart:
                 def __iter__(self):
                     fault.yielded = True
                     yield data[:1024 * 1024]
+                    fault.raised = True
                     raise requests.ConnectionError('intentional partial body')
             kwargs['data'] = PartialBody()
         return self.real_put(url, **kwargs)
