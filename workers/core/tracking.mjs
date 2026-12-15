@@ -95,9 +95,14 @@ export async function handleTracking(request, db, digest, now) {
     if (path === 'runs/log-metric') {
       const value = Number(payload.value), timestamp = Number(payload.timestamp), step = Number(payload.step ?? 0);
       if (!Number.isFinite(value) || !Number.isSafeInteger(timestamp) || !Number.isSafeInteger(step)) return invalid();
-      const result = await db.prepare(`INSERT INTO run_metrics SELECT ?,?,?,?,? WHERE ${runScope}`)
-        .bind(id,payload.key,value,timestamp,step,id,digest,now,action).run();
-      return result.meta.changes ? Response.json({}) : denied();
+      // A duplicate finite sample is a successful retry, not another history row.
+      const result = await db.prepare(`INSERT INTO run_metrics SELECT ?,?,?,?,? WHERE ${runScope}
+        AND NOT EXISTS (SELECT 1 FROM run_metrics WHERE run_id=? AND key=? AND value=? AND timestamp=? AND step=?)`)
+        .bind(id,payload.key,value,timestamp,step,id,digest,now,action,id,payload.key,value,timestamp,step).run();
+      if (result.meta.changes) return Response.json({});
+      const duplicate = await db.prepare(`SELECT 1 AS found FROM run_metrics WHERE run_id=? AND key=? AND value=? AND timestamp=? AND step=? AND ${runScope}`)
+        .bind(id,payload.key,value,timestamp,step,id,digest,now,action).first();
+      return duplicate ? Response.json({}) : denied();
     }
     if (typeof payload.value !== 'string' || payload.value.length > 6000) return invalid();
     const table = path === 'runs/log-parameter' ? 'run_params' : 'run_tags';
