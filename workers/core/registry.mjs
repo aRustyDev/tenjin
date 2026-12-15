@@ -67,8 +67,8 @@ export async function registryRequest(request, db, digest) {
     if (!await db.prepare(`SELECT 1 WHERE ${modelScope}`).bind(...scope).first()) return denied();
     if (path === 'registered-models/create' || path === 'registered-models/get') {
       const row = write
-        ? await db.prepare(`INSERT INTO registered_models SELECT ?,? WHERE ${modelScope} RETURNING *`)
-          .bind(name, Date.now(), ...scope).first()
+        ? await db.prepare(`INSERT INTO registered_models(name,created_at,actor_id) SELECT ?,?,(SELECT id FROM credentials WHERE digest=?) WHERE ${modelScope} RETURNING *`)
+          .bind(name, Date.now(), digest, ...scope).first()
         : await db.prepare(`SELECT * FROM registered_models WHERE name=? AND ${modelScope}`)
           .bind(name, ...scope).first();
       if (!row) return write ? denied() : missing();
@@ -78,11 +78,11 @@ export async function registryRequest(request, db, digest) {
     if (path === 'model-versions/create') {
       const source = managedSource(body.source);
       if (!source || (body.run_id !== undefined && body.run_id !== source.run)) return invalid();
-      const row = await db.prepare(`INSERT INTO model_versions(name, version, run_id, source, directory, created_at)
-        SELECT m.name, (SELECT coalesce(max(version),0)+1 FROM model_versions WHERE name=m.name), r.run_id, ?, ?, ?
+      const row = await db.prepare(`INSERT INTO model_versions(name, version, run_id, source, directory, created_at, actor_id)
+        SELECT m.name, (SELECT coalesce(max(version),0)+1 FROM model_versions WHERE name=m.name), r.run_id, ?, ?, ?, (SELECT id FROM credentials WHERE digest=?)
         FROM registered_models m JOIN runs r ON r.run_id=?
         WHERE m.name=? AND r.experiment_id=coalesce(?,r.experiment_id) AND ${modelScope} AND ${sourceScope}
-        RETURNING *`).bind(body.source, source.directory, Date.now(), source.run, name,
+        RETURNING *`).bind(body.source, source.directory, Date.now(), digest, source.run, name,
           source.experiment ?? null, ...scope, digest).first();
       return row ? versionResponse(row) : missing();
     }
@@ -93,10 +93,10 @@ export async function registryRequest(request, db, digest) {
     const visible = `FROM model_versions v JOIN runs r ON r.run_id=v.run_id
       WHERE v.name=? AND ${modelScope} AND ${sourceScope}`;
     if (write) {
-      const changed = await db.prepare(`INSERT INTO model_aliases(name,alias,version)
-        SELECT v.name,?,v.version ${visible} AND v.version=?
-        ON CONFLICT(name,alias) DO UPDATE SET version=excluded.version`)
-        .bind(alias, name, ...scope, digest, Number(version)).run();
+      const changed = await db.prepare(`INSERT INTO model_aliases(name,alias,version,actor_id)
+        SELECT v.name,?,v.version,(SELECT id FROM credentials WHERE digest=?) ${visible} AND v.version=?
+        ON CONFLICT(name,alias) DO UPDATE SET version=excluded.version,actor_id=excluded.actor_id`)
+        .bind(alias, digest, name, ...scope, digest, Number(version)).run();
       return changed.meta.changes ? Response.json({}) : missing();
     }
     const target = aliasRoute

@@ -50,6 +50,7 @@ try {
   await db.prepare('CREATE VIRTUAL TABLE registry_search USING fts5(name, aliases)').run();
   assert.equal((await call('registered-models/create',{name:'model'})).status,200);
   assert.equal(await count('registry_events'),1);
+  assert.deepEqual((await db.prepare('SELECT actor_id,action FROM registry_audit').all()).results,[{actor_id:'fixture',action:'registered_model.created'}]);
   const url=(await mf.ready).toString();
   const child=spawn(process.env.PYTHON || '/private/tmp/tenjin-p01-venv/bin/python',[root+'/tests/t02/lost_create.py'],{stdio:'inherit',env:{PATH:process.env.PATH,TENJIN_URL:url,MLFLOW_TRACKING_TOKEN:token,MLFLOW_DISABLE_AGENT_HINT:'1'}});
   assert.equal(await new Promise((resolve,reject)=>{child.on('error',reject);child.on('exit',resolve)}),0);
@@ -69,14 +70,15 @@ try {
   await create();
   assert.equal(await count('webhook_deliveries'),7);
   await db.prepare("CREATE TRIGGER fixture_fail BEFORE INSERT ON webhook_deliveries BEGIN SELECT RAISE(ABORT,'injected failure'); END").run();
-  const before=await Promise.all(['model_versions','model_version_files','registry_events','webhook_deliveries'].map(count));
+  const before=await Promise.all(['model_versions','model_version_files','registry_events','webhook_deliveries','registry_audit'].map(count));
   assert.equal((await create()).status,503);
-  assert.deepEqual(await Promise.all(['model_versions','model_version_files','registry_events','webhook_deliveries'].map(count)),before);
+  assert.deepEqual(await Promise.all(['model_versions','model_version_files','registry_events','webhook_deliveries','registry_audit'].map(count)),before);
   await db.prepare('DROP TRIGGER fixture_fail').run();
   for(const version of [1,2]) assert.equal((await call('registered-models/alias',{name:'model',alias:'champion',version:String(version)})).status,200);
   assert.equal((await db.prepare("SELECT version FROM model_aliases WHERE alias='champion'").first()).version,2);
   assert.equal((await db.prepare("SELECT count(*) AS n FROM registry_search WHERE registry_search MATCH 'champion'").first()).n,1);
   assert.equal(await count('model_version_files'),4);
+  assert.equal((await db.prepare("SELECT count(*) AS n FROM registry_audit WHERE actor_id != 'fixture'").first()).n,0);
   const metric={run_id:'run',key:'accuracy',value:0.5,timestamp:1,step:0};
   assert.equal((await call('runs/log-metric',metric)).status,200);
   assert.equal((await call('runs/log-metric',metric)).status,200);

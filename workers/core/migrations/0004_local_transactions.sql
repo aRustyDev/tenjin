@@ -1,5 +1,16 @@
 -- Local T02 preparation. Apply only after tracking.sql and registry.sql.
 -- No relay, sender, or network destination is configured by this migration.
+ALTER TABLE registered_models ADD COLUMN actor_id TEXT;
+ALTER TABLE model_versions ADD COLUMN actor_id TEXT;
+ALTER TABLE model_aliases ADD COLUMN actor_id TEXT;
+CREATE TABLE registry_audit (
+  id TEXT PRIMARY KEY,
+  actor_id TEXT NOT NULL,
+  action TEXT NOT NULL,
+  name TEXT NOT NULL,
+  version INTEGER,
+  alias TEXT
+);
 CREATE VIRTUAL TABLE registry_search USING fts5(name, aliases);
 INSERT INTO registry_search(name,aliases)
   SELECT name,coalesce((SELECT group_concat(alias,' ') FROM model_aliases WHERE model_aliases.name=registered_models.name),'') FROM registered_models;
@@ -31,18 +42,22 @@ CREATE TRIGGER event_deliveries AFTER INSERT ON registry_events BEGIN
 END;
 CREATE TRIGGER registry_model_created AFTER INSERT ON registered_models BEGIN
   INSERT INTO registry_search(name,aliases) VALUES (NEW.name,'');
+  INSERT INTO registry_audit VALUES (lower(hex(randomblob(16))),NEW.actor_id,'registered_model.created',NEW.name,NULL,NULL);
   INSERT INTO registry_events VALUES (lower(hex(randomblob(16))), 'registered_model.created', json_object('name',NEW.name));
 END;
 CREATE TRIGGER registry_version_created AFTER INSERT ON model_versions BEGIN
+  INSERT INTO registry_audit VALUES (lower(hex(randomblob(16))),NEW.actor_id,'model_version.created',NEW.name,NEW.version,NULL);
   INSERT INTO registry_events VALUES (lower(hex(randomblob(16))), 'model_version.created',
     json_object('name',NEW.name,'version',CAST(NEW.version AS TEXT),'source',NEW.source,'run_id',NEW.run_id));
 END;
 CREATE TRIGGER registry_alias_created AFTER INSERT ON model_aliases BEGIN
+  INSERT INTO registry_audit VALUES (lower(hex(randomblob(16))),NEW.actor_id,'model_version_alias.created',NEW.name,NEW.version,NEW.alias);
   UPDATE registry_search SET aliases=(SELECT group_concat(alias,' ') FROM model_aliases WHERE name=NEW.name) WHERE name=NEW.name;
   INSERT INTO registry_events VALUES (lower(hex(randomblob(16))), 'model_version_alias.created',
     json_object('name',NEW.name,'alias',NEW.alias,'version',CAST(NEW.version AS TEXT)));
 END;
 CREATE TRIGGER registry_alias_changed AFTER UPDATE OF version ON model_aliases BEGIN
+  INSERT INTO registry_audit VALUES (lower(hex(randomblob(16))),NEW.actor_id,'model_version_alias.created',NEW.name,NEW.version,NEW.alias);
   INSERT INTO registry_events VALUES (lower(hex(randomblob(16))), 'model_version_alias.created',
     json_object('name',NEW.name,'alias',NEW.alias,'version',CAST(NEW.version AS TEXT)));
 END;

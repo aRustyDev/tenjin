@@ -85,6 +85,12 @@ export async function exerciseRegistry(fixture) {
     await db.prepare(statement).run();
   }
   await db.prepare(schema.slice(trigger)).run();
+  // T02 actor, search and outbox schema is required by Registry writes.
+  const migration = readFileSync(new URL('../../workers/core/migrations/0004_local_transactions.sql', import.meta.url), 'utf8').replace(/^--.*$/gm, '');
+  for (const statement of migration.match(/\s*CREATE TRIGGER[\s\S]*?\nEND;|[^;]+;/g) || []) {
+    if (statement.trim()) await db.prepare(statement).run();
+  }
+
   for (const action of ['read', 'write']) {
     await db.prepare('INSERT INTO model_permissions VALUES (?,?,?)').bind('fixture', name, action).run();
   }
