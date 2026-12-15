@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { openSync, writeSync, closeSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { DeleteObjectCommand, HeadObjectCommand, ListObjectsV2Command, ListMultipartUploadsCommand, S3Client } from '@aws-sdk/client-s3';
-import { preflight } from '../p07-r2/preflight.mjs';
+import { emptyInventory, preflight } from '../p07-r2/preflight.mjs';
 import { exerciseRegistry } from '../p06/registry.mjs';
 import { validateDestination } from '../p06/destination.mjs';
 const live = process.env.TENJIN_R2_LIVE === '1';
@@ -188,17 +188,18 @@ try {
         }
       }
       const objects=await client.send(new ListObjectsV2Command({Bucket:bucket,MaxKeys:1}));
-      let outstanding=0;
+      let empty;
       if (live) {
         const uploads=await client.send(new ListMultipartUploadsCommand({Bucket:bucket,MaxUploads:1}));
-        outstanding=uploads.Uploads?.length || 0;
+        empty=emptyInventory(objects, uploads);
       } else {
         // Miniflare implements neither ListMultipartUploads nor ListParts. The
         // ledger verifies terminal outcomes, but cannot prove bucket inventory.
+        empty=objects.KeyCount === 0 && !objects.Contents?.length && !objects.IsTruncated;
         console.log('LIMITATION local S3 simulator cannot independently list multipart uploads or parts');
       }
-      if ((objects.Contents?.length || 0) || outstanding) {
-        record({state:'hold',reason:'bucket inventory is not empty'});
+      if (!empty) {
+        record({state:'hold',reason:'bucket inventory nonempty or incomplete'});
         process.exitCode=1;
       }
       if (!process.exitCode) console.log(live ? 'PASS teardown verified empty object and multipart inventories' : 'PASS teardown verified empty local object inventory');

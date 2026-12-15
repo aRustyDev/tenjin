@@ -99,13 +99,24 @@ async function cfApi(path, { token, jurisdiction }) {
   return result.result;
 }
 
+// A one-item listing proves emptiness only when the provider confirms the
+// final page. S3 can omit the entry array on an empty response.
+export function emptyInventory(objects, uploads) {
+  const empty = entries => entries === undefined || (Array.isArray(entries) && entries.length === 0);
+  return objects?.IsTruncated === false && objects.KeyCount === 0 &&
+    empty(objects.Contents) && empty(objects.CommonPrefixes) && !objects.NextContinuationToken &&
+    uploads?.IsTruncated === false && empty(uploads.Uploads) && empty(uploads.CommonPrefixes) &&
+    !uploads.NextKeyMarker && !uploads.NextUploadIdMarker;
+}
+
 async function r2Inventory(env) {
   const client = new S3Client({ region: 'auto', endpoint: env.R2_ENDPOINT, forcePathStyle: true,
     credentials: { accessKeyId: env.R2_ACCESS_KEY_ID, secretAccessKey: env.R2_SECRET_ACCESS_KEY }, maxAttempts: 1 });
   try {
     const objects = await client.send(new ListObjectsV2Command({ Bucket: env.R2_BUCKET, MaxKeys: 1 }));
     const uploads = await client.send(new ListMultipartUploadsCommand({ Bucket: env.R2_BUCKET, MaxUploads: 1 }));
-    return { objects: objects.KeyCount || objects.Contents?.length || 0, uploads: uploads.Uploads?.length || 0 };
+    if (!emptyInventory(objects, uploads)) throw Error('Bucket inventory is nonempty or incomplete');
+    return { objects: 0, uploads: 0 };
   } finally { client.destroy(); }
 }
 

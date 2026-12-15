@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { preflight } from './preflight.mjs';
+import { emptyInventory, preflight } from './preflight.mjs';
 
 const account = 'a'.repeat(32), key = 'b'.repeat(32), bucket = 'tenjin-test';
 const env = { CF_ACCOUNT_ID: account, CF_API_TOKEN: 'metadata', R2_ACCESS_KEY_ID: key,
@@ -121,4 +121,40 @@ test('extracts the no-configuration response from the real Cloudflare HTTP adapt
   };
   const result = await preflight(env, { inventory: normal.inventory });
   assert.equal(result.checks.notifications, 'pass');
+});
+
+test('empty receipts require complete object and multipart pages', () => {
+  const objects = { IsTruncated: false, KeyCount: 0 };
+  const uploads = { IsTruncated: false };
+  assert.equal(emptyInventory(objects, uploads), true);
+  assert.equal(emptyInventory({ ...objects, Contents: [] }, { ...uploads, Uploads: [] }), true);
+  for (const partial of [null, {}, { KeyCount: 0 }, { IsTruncated: false },
+    { ...objects, KeyCount: 1 }, { ...objects, Contents: [{}] }, { ...objects, Contents: null },
+    { ...objects, IsTruncated: true }, { ...objects, NextContinuationToken: 'next' },
+    { ...objects, CommonPrefixes: [{}] }]) {
+    assert.equal(emptyInventory(partial, uploads), false);
+  }
+  for (const partial of [null, {}, { IsTruncated: true }, { ...uploads, Uploads: [{}] },
+    { ...uploads, Uploads: null }, { ...uploads, NextKeyMarker: 'next' },
+    { ...uploads, NextUploadIdMarker: 'next' }, { ...uploads, CommonPrefixes: [{}] }]) {
+    assert.equal(emptyInventory(objects, partial), false);
+  }
+});
+
+test('preflight rejects incomplete SDK replies even when the credential and bucket checks pass', async t => {
+  const { S3Client, ListObjectsV2Command, ListMultipartUploadsCommand } = await import('@aws-sdk/client-s3');
+  const { api } = fixture();
+  const objects = { IsTruncated: false, KeyCount: 0 };
+  const uploads = { IsTruncated: false };
+  let pages = [objects, uploads];
+  t.mock.method(S3Client.prototype, 'send', async command => {
+    if (command instanceof ListObjectsV2Command) return pages[0];
+    assert.ok(command instanceof ListMultipartUploadsCommand);
+    return pages[1];
+  });
+  assert.equal((await preflight(env, { api })).empty, true);
+  for (pages of [[{}, uploads], [objects, {}], [objects, { IsTruncated: true }]]) {
+    await assert.rejects(preflight(env, { api }), error =>
+      error.checks?.inventory === 'blocked' && error.checks?.credentialScope === 'pass');
+  }
 });

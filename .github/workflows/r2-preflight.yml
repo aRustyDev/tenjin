@@ -1,0 +1,35 @@
+name: R2 preflight
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/r2-preflight.yml'
+      - 'package*.json'
+      - 'tests/p07-r2/**'
+      - 'tests/integration/r2-workerd.mjs'
+      - 'tests/p06/destination*.mjs'
+      - 'tests/p07/expiry.test.mjs'
+      - 'workers/core/**'
+      - 'workers/artifacts/**'
+
+permissions:
+  contents: read
+
+jobs:
+  local:
+    name: Local R2 inventory, destination and expiry
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      TENJIN_R2_LIVE: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.22.3'
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: node --check tests/integration/r2-workerd.mjs
+      - run: node --test tests/p07-r2/preflight.test.mjs tests/p06/destination.test.mjs tests/p07/expiry.test.mjs
