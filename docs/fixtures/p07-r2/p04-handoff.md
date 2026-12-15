@@ -16,7 +16,7 @@ P02 was rechecked on 2026-12-15 in this worktree at `bb2fc5ba9900274aa760bb47344
 
 T01 preparation is in the separate local branch `codex/tenjin-t01-oracle` at `50fec9ac1164008a853fdf0aaf02d9bd1d5dabd1`, with fixture `docs/fixtures/t01/lineage.json` and its README. That local branch is a preparation input and requires its own review.
 
-**P04 disposition: conditionally accepted by the independent stage reviewer**, subject to the P02 result, receipt labels, expected retry digest and T01 fixture identification recorded above being reviewed. The candidate uses local Workers and D1 with isolated R2. It does not establish hosted reconciliation Workflow behavior or independent R2 receipt of a partial request body. Preserve the protected journal and log under `/private/tmp/tenjin-r2-infrastructure/` without publishing identifiers or signed URLs.
+**P04 disposition: accepted for the isolated PoC** by the independent verifier chat `01a27bbd-a016-71b3-af73-e97b8d066ae9`, after review of the handoff at `e325d8d` and the named runtime candidate `5b7ae2b030cb0e62214ca868810aee4603ca9c6f`. The review covered the P02 result, receipt labels, retry digest, T01 fixture identification, live P03/P06 evidence and independent teardown readback. The candidate uses local Workers and D1 with isolated R2. Hosted reconciliation Workflow behavior and an independent R2 count of the interrupted request bytes remain unverified. Preserve the protected journal and log under `/private/tmp/tenjin-r2-infrastructure/` without publishing identifiers or signed URLs.
 
 This draft records the PoC handoff for T01 and T04. The test target is Tenjin
 main at `1cf9bc4d9b08c190b17663346051b969c3d3f692`, with the local
