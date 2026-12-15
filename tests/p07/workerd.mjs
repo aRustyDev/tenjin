@@ -66,7 +66,7 @@ try {
     });
     assert.equal(fallbackResult, 0, 'discovery fallback must be rejected');
     assert.ok(proxyAttempt, 'stock SDK attempted proxy PUT');
-    assert.equal((await db.prepare('SELECT count(*) AS n FROM artifact_uploads').first()).n, 1);
+    assert.equal((await db.prepare('SELECT count(*) AS n FROM artifact_uploads').first()).n, process.env.P03_LARGE === '1' ? 3 : 1);
   } finally { await new Promise(resolve => proxy.close(resolve)); }
   console.log('PASS stock SDK through workerd Gateway, Core, Transfer, D1 and loopback byte storage');
 } finally {

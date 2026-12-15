@@ -1,5 +1,5 @@
 import { trackingRoutes, handleTracking } from './tracking.mjs';
-import { artifactRequest } from './artifacts.mjs';
+import { artifactRequest, reconcileUpload } from './artifacts.mjs';
 const json = (status, error_code, message) => Response.json({ error_code, message }, { status });
 const encoder = new TextEncoder();
 
@@ -18,6 +18,18 @@ export default {
     const digest = await tokenDigest(request.headers.get('authorization'));
     if (!digest) return json(401, 'UNAUTHENTICATED', 'Authentication required');
     const url = new URL(request.url);
+    // Only a private Core binding can reach this operator route. Gateway has no matching route.
+    const reconciliation = request.method === 'POST' && url.pathname.match(/^\/internal\/artifacts\/reconcile\/([0-9a-f-]{36})$/);
+    if (reconciliation) {
+      try {
+        const row = await env.DB.prepare('SELECT experiment_id, run_id FROM artifact_uploads WHERE upload_id = ?')
+          .bind(reconciliation[1]).first();
+        const credential = await env.DB.prepare('SELECT id FROM credentials WHERE digest = ? AND revoked = 0 AND expires_at > ?')
+          .bind(digest, Math.floor(Date.now() / 1000)).first();
+        if (!row || !credential) return json(404, 'RESOURCE_DOES_NOT_EXIST', 'Upload not found');
+        return await reconcileUpload(env, { id: credential.id, digest, role: 'upload', run: row.run_id, experiment: row.experiment_id }, reconciliation[1]);
+      } catch { return json(503, 'TEMPORARILY_UNAVAILABLE', 'Artifact service unavailable'); }
+    }
     // Keep the P05 synthetic identity probe available alongside the P07 routes.
     const isLegacyProbe = /^\/api\/2\.0\/mlflow-artifacts\/mpu\/create\/experiments\/[A-Za-z0-9_-]+$/.test(url.pathname);
     if (!isLegacyProbe && (url.pathname === '/api/3.0/mlflow/server-info' || url.pathname.startsWith('/api/2.0/mlflow-artifacts/'))) {
