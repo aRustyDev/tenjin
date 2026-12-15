@@ -1,0 +1,161 @@
+import { signGrant } from '../artifacts/grant.mjs';
+
+const error = (status, code, message) => Response.json({ error_code: code, message }, { status });
+const denied = () => error(403, 'PERMISSION_DENIED', 'Permission denied');
+const unavailable = () => error(503, 'TEMPORARILY_UNAVAILABLE', 'Artifact service unavailable');
+const permission = `EXISTS (SELECT 1 FROM credentials c JOIN permissions p ON p.credential_id = c.id
+  WHERE c.digest = ? AND c.revoked = 0 AND c.expires_at > ? AND p.experiment_id = ? AND p.action = ?)`;
+
+function parsePath(value) {
+  if (typeof value !== 'string') return null;
+  const match = value.match(/^\/?experiments\/([A-Za-z0-9_-]{1,128})\/runs\/([A-Za-z0-9_-]{1,128})\/artifacts(?:\/(.*))?$/);
+  if (!match) return null;
+  const path = match[3] || '';
+  if (path.length > 1024 || path.split('/').some(part => part === '.' || part === '..' || part.includes('\\') || /[\x00-\x1f]/.test(part))) return null;
+  return { experiment: match[1], run: match[2], path };
+}
+
+async function readJson(request) {
+  if (!request.body) throw Error('Missing body');
+  const reader = request.body.getReader();
+  const chunks = [];
+  let size = 0;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > 65536) { await reader.cancel(); throw Error('Too large'); }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+
+async function invoke(env, identity, action, resource, operation) {
+  const now = Math.floor(Date.now() / 1000);
+  const live = await env.DB.prepare(`SELECT c.id, c.expires_at FROM credentials c WHERE c.digest = ? AND c.id = ? AND c.revoked = 0 AND c.expires_at > ? AND
+    EXISTS (SELECT 1 FROM runs r WHERE r.run_id = ? AND r.experiment_id = ?) AND
+    EXISTS (SELECT 1 FROM permissions p WHERE p.credential_id = c.id AND p.experiment_id = ? AND p.action = ?)`)
+    .bind(identity.digest, identity.id, now, identity.run, identity.experiment, identity.experiment, identity.role).first();
+  if (!live) return new Response(null, { status: 403 });
+  const operationHash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',
+    new TextEncoder().encode(JSON.stringify(operation))))).map(byte => byte.toString(16).padStart(2, '0')).join('');
+  const grant = await signGrant({ version: 1, issuer: 'tenjin-core', keyId: env.GRANT_KEY_ID,
+    audience: 'artifact-transfer', subject: identity.id, org: 'local', action, resource,
+    requestId: crypto.randomUUID(), expiry: Math.min(now + 30, live.expires_at), operationHash }, env.GRANT_SIGNING_KEY);
+  return env.TRANSFER.fetch(new Request('http://transfer.internal/', { method: 'POST',
+    headers: { 'content-type': 'application/json' }, body: JSON.stringify({ grant, action, resource, operation }) }));
+}
+
+export async function artifactRequest(request, env, digest) {
+  const url = new URL(request.url);
+  const route = url.pathname;
+  if (request.method === 'GET' && route === '/api/3.0/mlflow/server-info') {
+    const identity = await env.DB.prepare('SELECT id FROM credentials WHERE digest = ? AND revoked = 0 AND expires_at > ?')
+      .bind(digest, Math.floor(Date.now() / 1000)).first();
+    if (!identity) return denied();
+    if (!env.TRANSFER || !env.GRANT_SIGNING_KEY) return unavailable();
+    return Response.json({ artifacts_presigned_only: true, multipart_uploads_enabled: true, multipart_downloads_enabled: false });
+  }
+  let action;
+  let suffix;
+  if (request.method === 'GET' && route === '/api/2.0/mlflow-artifacts/artifacts') {
+    action = 'list'; suffix = url.searchParams.get('path');
+  } else {
+    const match = route.match(/^\/api\/2\.0\/mlflow-artifacts\/(mpu\/create|mpu\/complete|mpu\/abort|presigned)\/(.+)$/);
+    if (!match || (match[1] === 'presigned' ? request.method !== 'GET' : request.method !== 'POST')) return null;
+    action = { 'mpu/create': 'create', 'mpu/complete': 'complete', 'mpu/abort': 'abort', presigned: 'download' }[match[1]];
+    suffix = match[2];
+  }
+  let decoded;
+  try { decoded = decodeURIComponent(suffix); } catch { return error(400, 'INVALID_PARAMETER_VALUE', 'Invalid path'); }
+  const target = parsePath(decoded);
+  if (!target) return error(400, 'INVALID_PARAMETER_VALUE', 'Invalid path');
+  let input = {};
+  if (request.method === 'POST') {
+    try { input = await readJson(request); } catch { return error(400, 'INVALID_PARAMETER_VALUE', 'Invalid JSON'); }
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return error(400, 'INVALID_PARAMETER_VALUE', 'Invalid request');
+  }
+  if (action === 'create') {
+    if (typeof input.path !== 'string' || !input.path || input.path.includes('/') || input.path.includes('\\') || input.path === '.' || input.path === '..' || !Number.isSafeInteger(input.num_parts) || input.num_parts < 1 || input.num_parts > 10000) {
+      return error(400, 'INVALID_PARAMETER_VALUE', 'Invalid upload');
+    }
+    target.path = [target.path, input.path].filter(Boolean).join('/');
+  }
+  const now = Math.floor(Date.now() / 1000);
+  const role = ['list', 'download'].includes(action) ? 'read' : 'upload';
+  const identity = await env.DB.prepare(`SELECT c.id FROM credentials c WHERE c.digest = ? AND c.revoked = 0 AND c.expires_at > ? AND
+    EXISTS (SELECT 1 FROM runs r WHERE r.run_id = ? AND r.experiment_id = ?) AND
+    EXISTS (SELECT 1 FROM permissions p WHERE p.credential_id = c.id AND p.experiment_id = ? AND p.action = ?)`)
+    .bind(digest, now, target.run, target.experiment, target.experiment, role).first();
+  if (!identity) return denied();
+  Object.assign(identity, { digest, run: target.run, experiment: target.experiment, role });
+  if (!env.TRANSFER || !env.GRANT_SIGNING_KEY) return unavailable();
+  const resource = `${target.experiment}/${target.run}/${target.path}`;
+  if (action === 'list') {
+    const rows = await env.DB.prepare(`SELECT path, size FROM artifact_uploads WHERE experiment_id = ? AND run_id = ? AND state = 'available' AND ${permission} ORDER BY rowid ASC`)
+      .bind(target.experiment, target.run, digest, Math.floor(Date.now() / 1000), target.experiment, role).all();
+    const prefix = target.path ? target.path.replace(/\/$/, '') + '/' : '';
+    const files = new Map();
+    for (const row of rows.results) {
+      if (!row.path.startsWith(prefix)) continue;
+      const remaining = row.path.slice(prefix.length);
+      if (!remaining) continue;
+      const [name, ...rest] = remaining.split('/');
+      files.set(name, rest.length ? { path: name, is_dir: true } : { path: name, is_dir: false, file_size: row.size });
+    }
+    return Response.json({ files: [...files.values()] });
+  }
+  if (action === 'create') {
+    const uploadId = crypto.randomUUID();
+    const key = `generations/${crypto.randomUUID()}`;
+    const inserted = await env.DB.prepare(`INSERT INTO artifact_uploads(upload_id, experiment_id, run_id, path, object_key, num_parts, state)
+      SELECT ?, ?, ?, ?, ?, ?, 'reserved' WHERE ${permission} AND EXISTS (SELECT 1 FROM runs WHERE run_id = ? AND experiment_id = ?)`)
+      .bind(uploadId, target.experiment, target.run, target.path, key, input.num_parts,
+        digest, now, target.experiment, 'upload', target.run, target.experiment).run();
+    if (!inserted.meta.changes) return denied();
+    const initialized = await invoke(env, identity, 'create', resource, { uploadId, key, numParts: input.num_parts });
+    if (!initialized.ok) return unavailable();
+    const marked = await env.DB.prepare(`UPDATE artifact_uploads SET state = 'uploading' WHERE upload_id = ? AND state = 'reserved' AND ${permission}`)
+      .bind(uploadId, digest, Math.floor(Date.now() / 1000), target.experiment, 'upload').run();
+    if (!marked.meta.changes) return denied();
+    const issued = await invoke(env, identity, 'issue', resource, { uploadId, key, numParts: input.num_parts });
+    if (!issued.ok) return unavailable();
+    const result = await issued.json();
+    return Response.json({ upload_id: uploadId, credentials: result.credentials });
+  }
+  if (action === 'download') {
+    const row = await env.DB.prepare(`SELECT object_key, size FROM artifact_uploads WHERE experiment_id = ? AND run_id = ? AND path = ? AND state = 'available' AND ${permission} ORDER BY rowid DESC LIMIT 1`)
+      .bind(target.experiment, target.run, target.path, digest, Math.floor(Date.now() / 1000), target.experiment, role).first();
+    if (!row) return error(404, 'RESOURCE_DOES_NOT_EXIST', 'Artifact not found');
+    const response = await invoke(env, identity, 'download', resource, { key: row.object_key });
+    if (!response.ok) return unavailable();
+    // The local byte fixture does not implement ranged GET. An absent size makes
+    // the pinned SDK use its direct, non-ranged download path.
+    return Response.json(await response.json());
+  }
+  if (typeof input.path !== 'string' || !input.path || input.path.includes('/') || input.path.includes('\\') || typeof input.upload_id !== 'string') return error(400, 'INVALID_PARAMETER_VALUE', 'Invalid upload');
+  const path = [target.path, input.path].filter(Boolean).join('/');
+  const row = await env.DB.prepare(`SELECT * FROM artifact_uploads WHERE upload_id = ? AND experiment_id = ? AND run_id = ? AND path = ?`)
+    .bind(input.upload_id, target.experiment, target.run, path).first();
+  if (!row) return error(404, 'RESOURCE_DOES_NOT_EXIST', 'Upload not found');
+  if (action === 'abort' && row.state === 'aborted') return Response.json({});
+  let parts;
+  if (action === 'complete') {
+    if (!Array.isArray(input.parts) || input.parts.length !== row.num_parts || input.parts.some((part, index) => part.part_number !== index + 1 || typeof part.etag !== 'string' || !part.etag)) return error(400, 'INVALID_PARAMETER_VALUE', 'Invalid parts');
+    parts = input.parts.map(({ part_number, etag }) => ({ part_number, etag }));
+    if (row.state === 'available') return row.parts === JSON.stringify(parts) ? Response.json({}) : error(409, 'INVALID_STATE', 'Conflicting completion');
+  }
+  const state = action === 'complete' ? 'completing' : 'aborting';
+  const acquired = await env.DB.prepare(`UPDATE artifact_uploads SET state = ?, parts = ? WHERE upload_id = ? AND state = 'uploading' AND ${permission}`)
+    .bind(state, parts ? JSON.stringify(parts) : null, row.upload_id, digest, Math.floor(Date.now() / 1000), target.experiment, 'upload').run();
+  if (!acquired.meta.changes) return error(409, 'INVALID_STATE', 'Upload is not available');
+  const response = await invoke(env, identity, action, resource, { uploadId: row.upload_id, key: row.object_key, ...(parts ? { parts } : {}) });
+  if (!response.ok) return unavailable();
+  const result = await response.json();
+  const changed = await env.DB.prepare(`UPDATE artifact_uploads SET state = ?, size = ? WHERE upload_id = ? AND state = ? AND ${permission}`)
+    .bind(action === 'complete' ? 'available' : 'aborted', result.size ?? null, row.upload_id, state, digest, Math.floor(Date.now() / 1000), target.experiment, 'upload').run();
+  return changed.meta.changes ? Response.json({}) : unavailable();
+}

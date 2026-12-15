@@ -13,7 +13,10 @@ export default {
     const route = `${request.method} ${url.pathname}`;
     const isTransfer = request.method === 'POST' &&
       /^\/api\/2\.0\/mlflow-artifacts\/mpu\/create\/experiments\/[A-Za-z0-9_-]+$/.test(url.pathname);
-    if (!routes.has(route) && !isTransfer) {
+    const isArtifact = (request.method === 'GET' && (url.pathname === '/api/3.0/mlflow/server-info' ||
+      url.pathname === '/api/2.0/mlflow-artifacts/artifacts' || url.pathname.startsWith('/api/2.0/mlflow-artifacts/presigned/'))) ||
+      (request.method === 'POST' && /^\/api\/2\.0\/mlflow-artifacts\/mpu\/(create|complete|abort)\//.test(url.pathname));
+    if (!routes.has(route) && !isTransfer && !isArtifact) {
       return Response.json({ error_code: 'ENDPOINT_NOT_FOUND', message: 'Unsupported endpoint' }, { status: 404 });
     }
     const authorization = request.headers.get('authorization');

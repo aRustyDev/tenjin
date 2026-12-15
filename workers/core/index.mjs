@@ -1,4 +1,5 @@
 import { trackingRoutes, handleTracking } from './tracking.mjs';
+import { artifactRequest } from './artifacts.mjs';
 const json = (status, error_code, message) => Response.json({ error_code, message }, { status });
 const encoder = new TextEncoder();
 
@@ -17,6 +18,12 @@ export default {
     const digest = await tokenDigest(request.headers.get('authorization'));
     if (!digest) return json(401, 'UNAUTHENTICATED', 'Authentication required');
     const url = new URL(request.url);
+    // Keep the P05 synthetic identity probe available alongside the P07 routes.
+    const isLegacyProbe = /^\/api\/2\.0\/mlflow-artifacts\/mpu\/create\/experiments\/[A-Za-z0-9_-]+$/.test(url.pathname);
+    if (!isLegacyProbe && (url.pathname === '/api/3.0/mlflow/server-info' || url.pathname.startsWith('/api/2.0/mlflow-artifacts/'))) {
+      try { return await artifactRequest(request, env, digest) ?? json(404, 'ENDPOINT_NOT_FOUND', 'Unsupported endpoint'); }
+      catch { return json(503, 'TEMPORARILY_UNAVAILABLE', 'Artifact service unavailable'); }
+    }
     const now = Math.floor(Date.now() / 1000);
     if (trackingRoutes.has(`${request.method} ${url.pathname}`)) {
       return handleTracking(request, env.DB, digest, now);

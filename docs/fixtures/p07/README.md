@@ -1,0 +1,7 @@
+# P07 local artifact transport
+
+The P07 tests use a synthetic bearer, local D1 or SQLite, ephemeral Ed25519 keys and a loopback storage origin. Run `node --test tests/p05/identity.test.mjs tests/p07/artifacts.test.mjs` and `MINIFLARE_MODULE=/path/to/miniflare/dist/src/index.js node tests/p07/workerd.mjs`. The latter requires the P01 Python 3.12 environment with the hash-locked MLflow 3.18.0 dependencies and may set `P07_PYTHON` to that environment's interpreter.
+
+The stock SDK uploads, lists and downloads a nested file through the Worker service bindings, with bytes sent directly to the separate fixture origin. A second test checks scoped denial, grant audience, completion replay, abort, expiry, tampering and revocation during upload creation. Generated credentials and object bytes are ephemeral. The test server, database and keys are disposed after the run.
+
+This fixture is not an R2 implementation. R2 signing, bucket credentials, isolated bucket scope and hosted behavior are unqualified. Multipart download discovery remains disabled because the fixture has no range implementation. The catalog chooses the last inserted available generation for a path. Interrupted or ambiguous completion, concurrent generations, reconciliation and crash recovery remain P03 work. A revocation during reservation can leave a reserved record for later cleanup. No claim is made that issued URLs can be revoked before their expiry.
