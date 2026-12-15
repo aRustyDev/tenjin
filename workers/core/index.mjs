@@ -1,3 +1,4 @@
+import { trackingRoutes, handleTracking } from './tracking.mjs';
 const json = (status, error_code, message) => Response.json({ error_code, message }, { status });
 const encoder = new TextEncoder();
 
@@ -17,6 +18,9 @@ export default {
     if (!digest) return json(401, 'UNAUTHENTICATED', 'Authentication required');
     const url = new URL(request.url);
     const now = Math.floor(Date.now() / 1000);
+    if (trackingRoutes.has(`${request.method} ${url.pathname}`)) {
+      return handleTracking(request, env.DB, digest, now);
+    }
     let resource;
     let action;
     let payload;

@@ -7,7 +7,7 @@ const { Miniflare } = await import(moduleName);
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const mf = new Miniflare({ workers: [
   { config: { name: 'gateway', compatibilityDate: '2026-12-06', manifest: { mainModule: 'index.mjs', modules: { 'index.mjs': { type: 'esm', contents: readFileSync(root + '/workers/gateway/index.mjs', 'utf8') } } }, env: { CORE: {type: 'worker', worker: 'core'} } } },
-  { config: { name: 'core', compatibilityDate: '2026-12-06', manifest: { mainModule: 'index.mjs', modules: { 'index.mjs': { type: 'esm', contents: readFileSync(root + '/workers/core/index.mjs', 'utf8') } } }, env: { DB: {type: 'd1', id: 'p05-db'} } } },
+  { config: { name: 'core', compatibilityDate: '2026-12-06', manifest: { mainModule: 'index.mjs', modules: { 'index.mjs': { type: 'esm', contents: readFileSync(root + '/workers/core/index.mjs', 'utf8') }, 'tracking.mjs': { type: 'esm', contents: readFileSync(root + '/workers/core/tracking.mjs', 'utf8') } } }, env: { DB: {type: 'd1', id: 'p05-db'} } } },
 ] });
 try {
   const db = await mf.getD1Database('DB', 'core');
