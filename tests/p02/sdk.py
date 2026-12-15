@@ -5,6 +5,7 @@ from mlflow.exceptions import MlflowException
 client = MlflowClient(tracking_uri=os.environ['TENJIN_URL'])
 eid = client.create_experiment('p02-test')
 assert client.get_experiment_by_name('p02-test').experiment_id == eid
+assert client.get_experiment(eid).name == 'p02-test'
 assert client.get_experiment_by_name('p02-missing') is None
 run = client.create_run(eid, tags={'origin': 'p02'})
 rid = run.info.run_id
