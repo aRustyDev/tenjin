@@ -10,7 +10,13 @@ An independent verifier confirmed the complete empty object and multipart invent
 
 The independent verifier repeated the post-retirement readback and confirmed bucket absence with HTTP 404 and code 10006, S3 HTTP 401 for both writer and reader, API HTTP 401 for the inspector and issuer, and empty local OpenTofu state.
 
-**P04 disposition: pending.** The independent stage reviewer disposition remains outstanding. Preserve the protected journal and log under `/private/tmp/tenjin-r2-infrastructure/` without publishing identifiers or signed URLs. Update this disposition after the stage review.
+The original interrupted receipt and the successful retry receipt have sanitized SHA-256 identifier prefixes `0d3258fe1d20` and `32e13d2fa354`, respectively. For T04, the retried 16 MiB fixture consists of byte `0x61` repeated and has SHA-256 `5b6ff2e19d0da0fe323061018fc381393492884e74af8296c81ab9cb2694783a`. These labels correlate receipts and do not replace the protected journal.
+
+P02 was rechecked on 2026-12-15 in this worktree at `bb2fc5ba9900274aa760bb47344c4274413b481a`. The only change since candidate `5b7ae2b030cb0e62214ca868810aee4603ca9c6f` was this handoff document. With the pinned Python environment and Miniflare, `PYTHON=/private/tmp/tenjin-p01-venv/bin/python MINIFLARE_MODULE=/opt/homebrew/Cellar/wrangler/4.170.0/libexec/lib/node_modules/wrangler/node_modules/miniflare/dist/src/index.js node tests/p02/workerd.mjs` passed stock SDK experiment and run creation, parameter, metric and tag write/read, duplicate creation and immutable-parameter behavior through workerd Gateway, its Core service binding and local D1. `PYTHON=/private/tmp/tenjin-p01-venv/bin/python node tests/p02/sdk.mjs` passed those tracking checks and foreign and revoked access denial on the local SQLite and loopback fixture. Both processes exited zero and disposed their local state. See the [P02 fixture](../p02/README.md).
+
+T01 preparation is in the separate local branch `codex/tenjin-t01-oracle` at `50fec9ac1164008a853fdf0aaf02d9bd1d5dabd1`, with fixture `docs/fixtures/t01/lineage.json` and its README. That local branch is a preparation input and requires its own review.
+
+**P04 disposition: conditionally accepted by the independent stage reviewer**, subject to the P02 result, receipt labels, expected retry digest and T01 fixture identification recorded above being reviewed. The candidate uses local Workers and D1 with isolated R2. It does not establish hosted reconciliation Workflow behavior or independent R2 receipt of a partial request body. Preserve the protected journal and log under `/private/tmp/tenjin-r2-infrastructure/` without publishing identifiers or signed URLs.
 
 This draft records the PoC handoff for T01 and T04. The test target is Tenjin
 main at `1cf9bc4d9b08c190b17663346051b969c3d3f692`, with the local
