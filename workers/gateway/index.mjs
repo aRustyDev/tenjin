@@ -1,0 +1,35 @@
+// P05 supports only the explicitly listed scoped SDK operations.
+const routes = new Map([
+  ['GET /api/2.0/mlflow/experiments/get', 'read'],
+  ['POST /api/2.0/mlflow/experiments/set-experiment-tag', 'write'],
+]);
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const route = `${request.method} ${url.pathname}`;
+    const isTransfer = request.method === 'POST' &&
+      /^\/api\/2\.0\/mlflow-artifacts\/mpu\/create\/experiments\/[A-Za-z0-9_-]+$/.test(url.pathname);
+    if (!routes.has(route) && !isTransfer) {
+      return Response.json({ error_code: 'ENDPOINT_NOT_FOUND', message: 'Unsupported endpoint' }, { status: 404 });
+    }
+    const authorization = request.headers.get('authorization');
+    if (!authorization || !/^Bearer [A-Za-z0-9._~-]{16,256}$/.test(authorization)) {
+      return Response.json({ error_code: 'UNAUTHENTICATED', message: 'Authentication required' }, { status: 401 });
+    }
+    // Only the credential and content type cross the boundary. Caller-supplied
+    // identity and forwarding headers never establish authority.
+    const headers = new Headers({ authorization });
+    if (request.headers.has('content-type')) headers.set('content-type', request.headers.get('content-type'));
+    try {
+      return await env.CORE.fetch(new Request(request.url, {
+        method: request.method,
+        headers,
+        body: request.body,
+        ...(request.body ? { duplex: 'half' } : {}),
+      }));
+    } catch {
+      return Response.json({ error_code: 'TEMPORARILY_UNAVAILABLE', message: 'Core unavailable' }, { status: 503 });
+    }
+  },
+};
