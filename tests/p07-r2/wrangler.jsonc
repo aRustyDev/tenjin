@@ -1,0 +1,7 @@
+{
+  "name": "tenjin-r2-storage-fixture",
+  "main": "../../workers/artifacts/r2-storage.mjs",
+  "compatibility_date": "2026-12-06",
+  "compatibility_flags": ["nodejs_compat"],
+  "alias": { "@aws-sdk/xml-builder": "@aws-sdk/xml-builder/dist-cjs/index.js" }
+}
