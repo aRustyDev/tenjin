@@ -1,6 +1,6 @@
 import { registryRequest, registryRoutes } from './registry.mjs';
 import { trackingRoutes, handleTracking } from './tracking.mjs';
-import { artifactRequest, reconcileUpload } from './artifacts.mjs';
+import { artifactRequest, expireUploads, reconcileUpload } from './artifacts.mjs';
 const json = (status, error_code, message) => Response.json({ error_code, message }, { status });
 const encoder = new TextEncoder();
 
@@ -19,6 +19,11 @@ export default {
     const digest = await tokenDigest(request.headers.get('authorization'));
     if (!digest) return json(401, 'UNAUTHENTICATED', 'Authentication required');
     const url = new URL(request.url);
+    const expiry = request.method === 'POST' && url.pathname.match(/^\/internal\/artifacts\/expire\/([A-Za-z0-9_-]{1,128})$/);
+    if (expiry) {
+      try { return await expireUploads(env, digest, expiry[1]); }
+      catch { return json(503, 'TEMPORARILY_UNAVAILABLE', 'Artifact service unavailable'); }
+    }
     // Only a private Core binding can reach this operator route. Gateway has no matching route.
     const reconciliation = request.method === 'POST' && url.pathname.match(/^\/internal\/artifacts\/reconcile\/([0-9a-f-]{36})$/);
     if (reconciliation) {

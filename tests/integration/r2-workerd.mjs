@@ -100,9 +100,19 @@ try {
   const partialPut=await fetch(partial.credentials[0].url,{method:'PUT',body:'retry'});
   assert.equal(partialPut.status,200);
   assert.equal((await call('GET',`/api/2.0/mlflow-artifacts/presigned/${rootPath}/interrupted.bin`)).status,404);
+  const core=await mf.getWorker('core');
+  const expiryPath='/internal/artifacts/expire/'+created.experiment;
+  const expire=() => core.fetch(new Request('http://core.internal'+expiryPath,{method:'POST',headers:{authorization:`Bearer ${token}`}}));
+  assert.equal((await call('POST',expiryPath)).status,404);
+  assert.deepEqual(await (await expire()).json(),{selected:0,aborted:0});
+  assert.equal((await db.prepare('SELECT upload_expires_at > unixepoch() AS fresh FROM artifact_uploads WHERE upload_id=?').bind(partial.upload_id).first()).fresh,1);
+  // Advance only the incomplete receipt in the disposable local Core database.
+  await db.prepare('UPDATE artifact_uploads SET upload_expires_at=0 WHERE upload_id=?').bind(partial.upload_id).run();
+  assert.deepEqual(await (await expire()).json(),{selected:1,aborted:1});
+  assert.deepEqual(await (await expire()).json(),{selected:0,aborted:0});
   assert.equal((await call('POST',multipart+'abort/'+rootPath,{path:'interrupted.bin',upload_id:partial.upload_id})).status,200);
   assert.equal((await db.prepare('SELECT state FROM artifact_uploads WHERE upload_id=?').bind(partial.upload_id).first()).state,'aborted');
-  console.log('PASS cancelled part request, retry, hidden partial and guarded abort');
+  console.log('PASS cancelled part request, retry, hidden partial, expiry abort and replay');
   loseComplete = true;
   process.stdout.write(await invoke(['recovery',created.run,created.experiment]));
   assert.equal(loseComplete, false, 'completion fault must fire after R2 succeeds');
@@ -112,7 +122,8 @@ try {
   assert.equal(original.state,'completing');
   assert.equal(retry.state,'available');
   assert.notEqual(original.upload_id,retry.upload_id);
-  const core=await mf.getWorker('core');
+  await db.prepare('UPDATE artifact_uploads SET upload_expires_at=0 WHERE path=?').bind('recovery/sample.txt').run();
+  assert.deepEqual(await (await expire()).json(),{selected:0,aborted:0});
   const reconcile=() => core.fetch(new Request(`http://core.internal/internal/artifacts/reconcile/${original.upload_id}`,{method:'POST',headers:{authorization:`Bearer ${token}`}}));
   assert.equal((await reconcile()).status,409,'live claim cannot be stolen');
   await db.prepare('UPDATE artifact_uploads SET claim_expires_at=0 WHERE upload_id=?').bind(original.upload_id).run();

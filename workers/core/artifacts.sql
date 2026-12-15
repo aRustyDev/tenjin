@@ -6,6 +6,7 @@ CREATE TABLE artifact_uploads (
   object_key TEXT NOT NULL UNIQUE,
   num_parts INTEGER NOT NULL,
   provider_upload_id TEXT,
+  upload_expires_at INTEGER,
   claim_fence INTEGER NOT NULL DEFAULT 0,
   claim_expires_at INTEGER,
   state TEXT NOT NULL,
@@ -14,3 +15,4 @@ CREATE TABLE artifact_uploads (
   UNIQUE (experiment_id, run_id, path, object_key)
 );
 CREATE INDEX artifact_uploads_lookup ON artifact_uploads (experiment_id, run_id, path, state);
+CREATE INDEX artifact_uploads_expiry ON artifact_uploads (experiment_id, state, upload_expires_at, upload_id);
