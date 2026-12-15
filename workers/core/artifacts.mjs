@@ -15,7 +15,7 @@ function parsePath(value) {
   return { experiment: match[1], run: match[2], path };
 }
 
-async function readJson(request) {
+export async function readJson(request) {
   if (!request.body) throw Error('Missing body');
   const reader = request.body.getReader();
   const chunks = [];
@@ -35,10 +35,14 @@ async function readJson(request) {
 
 async function invoke(env, identity, action, resource, operation) {
   const now = Math.floor(Date.now() / 1000);
+  const modelScope = identity.model
+    ? `AND EXISTS (SELECT 1 FROM model_permissions m WHERE m.credential_id=c.id AND m.name=? AND m.action='read')`
+    : '';
   const live = await env.DB.prepare(`SELECT c.id, c.expires_at FROM credentials c WHERE c.digest = ? AND c.id = ? AND c.revoked = 0 AND c.expires_at > ? AND
     EXISTS (SELECT 1 FROM runs r WHERE r.run_id = ? AND r.experiment_id = ?) AND
-    EXISTS (SELECT 1 FROM permissions p WHERE p.credential_id = c.id AND p.experiment_id = ? AND p.action = ?)`)
-    .bind(identity.digest, identity.id, now, identity.run, identity.experiment, identity.experiment, identity.role).first();
+    EXISTS (SELECT 1 FROM permissions p WHERE p.credential_id = c.id AND p.experiment_id = ? AND p.action = ?) ${modelScope}`)
+    .bind(identity.digest, identity.id, now, identity.run, identity.experiment, identity.experiment, identity.role,
+      ...(identity.model ? [identity.model] : [])).first();
   if (!live) return new Response(null, { status: 403 });
   const operationHash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',
     new TextEncoder().encode(JSON.stringify(operation))))).map(byte => byte.toString(16).padStart(2, '0')).join('');
@@ -47,6 +51,52 @@ async function invoke(env, identity, action, resource, operation) {
     requestId: crypto.randomUUID(), expiry: Math.min(now + 30, live.expires_at), operationHash }, env.GRANT_SIGNING_KEY);
   return env.TRANSFER.fetch(new Request('http://transfer.internal/', { method: 'POST',
     headers: { 'content-type': 'application/json' }, body: JSON.stringify({ grant, action, resource, operation }) }));
+}
+
+function listing(rows, path) {
+  const prefix = path ? path.replace(/\/$/, '') + '/' : '';
+  const files = new Map();
+  for (const row of rows) {
+    if (!row.path.startsWith(prefix)) continue;
+    const remaining = row.path.slice(prefix.length);
+    if (!remaining) continue;
+    const [name, ...rest] = remaining.split('/');
+    files.set(name, rest.length ? { path: name, is_dir: true } : { path: name, is_dir: false, file_size: row.size });
+  }
+  return Response.json({ files: [...files.values()] });
+}
+
+async function pinnedArtifact(env, digest, action, decoded) {
+  const match = /^\/?registry\/([A-Za-z0-9_-][A-Za-z0-9_.-]{0,127})\/([1-9]\d*)(?:\/(.*))?$/.exec(decoded);
+  if (!match || !Number.isSafeInteger(Number(match[2])) || !['list', 'download'].includes(action)) {
+    return error(400, 'INVALID_PARAMETER_VALUE', 'Expected a read-only version path');
+  }
+  const [, model, version, path = ''] = match;
+  if (path.length > 1024 || path.split('/').some(p => p === '..' || p === '.' || /[\\\x00-\x1f]/.test(p))) {
+    return error(400, 'INVALID_PARAMETER_VALUE', 'Invalid path');
+  }
+  const visible = `FROM model_versions v JOIN runs r ON r.run_id=v.run_id
+    JOIN credentials c ON c.digest=? AND c.revoked=0 AND c.expires_at>unixepoch()
+    JOIN model_permissions m ON m.credential_id=c.id AND m.name=v.name AND m.action='read'
+    JOIN permissions p ON p.credential_id=c.id AND p.experiment_id=r.experiment_id AND p.action='read'
+    WHERE v.name=? AND v.version=?`;
+  const scope = [digest, model, Number(version)];
+  const identity = await env.DB.prepare(`SELECT c.id, r.experiment_id AS experiment, r.run_id AS run ${visible}`)
+    .bind(...scope).first();
+  if (!identity) return denied();
+  const files = `FROM model_version_files f JOIN artifact_uploads u ON u.upload_id=f.upload_id
+    WHERE f.name=? AND f.version=? AND u.state='available' AND EXISTS (SELECT 1 ${visible})`;
+  const args = [model, Number(version), ...scope];
+  if (action === 'list') {
+    const rows = await env.DB.prepare(`SELECT f.path, u.size ${files} ORDER BY f.path`).bind(...args).all();
+    return listing(rows.results, path);
+  }
+  const row = await env.DB.prepare(`SELECT u.object_key ${files} AND f.path=?`).bind(...args, path).first();
+  if (!row) return error(404, 'RESOURCE_DOES_NOT_EXIST', 'Artifact not found');
+  const response = await invoke(env, { ...identity, digest, role: 'read', model }, 'download',
+    `registry/${model}/${version}/${path}`, { key: row.object_key });
+  if (response.status === 403) return denied();
+  return response.ok ? Response.json(await response.json()) : unavailable();
 }
 
 export async function artifactRequest(request, env, digest) {
@@ -71,6 +121,7 @@ export async function artifactRequest(request, env, digest) {
   }
   let decoded;
   try { decoded = decodeURIComponent(suffix); } catch { return error(400, 'INVALID_PARAMETER_VALUE', 'Invalid path'); }
+  if (/^\/?registry\//.test(decoded)) return pinnedArtifact(env, digest, action, decoded);
   const target = parsePath(decoded);
   if (!target) return error(400, 'INVALID_PARAMETER_VALUE', 'Invalid path');
   let input = {};
@@ -97,16 +148,7 @@ export async function artifactRequest(request, env, digest) {
   if (action === 'list') {
     const rows = await env.DB.prepare(`SELECT path, size FROM artifact_uploads WHERE experiment_id = ? AND run_id = ? AND state = 'available' AND ${permission} ORDER BY rowid ASC`)
       .bind(target.experiment, target.run, digest, Math.floor(Date.now() / 1000), target.experiment, role).all();
-    const prefix = target.path ? target.path.replace(/\/$/, '') + '/' : '';
-    const files = new Map();
-    for (const row of rows.results) {
-      if (!row.path.startsWith(prefix)) continue;
-      const remaining = row.path.slice(prefix.length);
-      if (!remaining) continue;
-      const [name, ...rest] = remaining.split('/');
-      files.set(name, rest.length ? { path: name, is_dir: true } : { path: name, is_dir: false, file_size: row.size });
-    }
-    return Response.json({ files: [...files.values()] });
+    return listing(rows.results, target.path);
   }
   if (action === 'create') {
     const uploadId = crypto.randomUUID();

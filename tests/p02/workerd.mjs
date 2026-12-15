@@ -11,6 +11,7 @@ const mf = new Miniflare({workers:[
   {config:{name:'core',compatibilityDate:'2026-12-06',manifest:{mainModule:'workers/core/index.mjs',modules:{
     'workers/core/index.mjs':source('/workers/core/index.mjs'),
     'workers/core/tracking.mjs':source('/workers/core/tracking.mjs'),
+    'workers/core/registry.mjs':source('/workers/core/registry.mjs'),
     'workers/core/artifacts.mjs':source('/workers/core/artifacts.mjs'),
     'workers/artifacts/grant.mjs':source('/workers/artifacts/grant.mjs'),
   }},env:{DB:{type:'d1',id:'p02-db'}}}},

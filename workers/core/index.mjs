@@ -1,3 +1,4 @@
+import { registryRequest, registryRoutes } from './registry.mjs';
 import { trackingRoutes, handleTracking } from './tracking.mjs';
 import { artifactRequest, reconcileUpload } from './artifacts.mjs';
 const json = (status, error_code, message) => Response.json({ error_code, message }, { status });
@@ -35,6 +36,9 @@ export default {
     if (!isLegacyProbe && (url.pathname === '/api/3.0/mlflow/server-info' || url.pathname.startsWith('/api/2.0/mlflow-artifacts/'))) {
       try { return await artifactRequest(request, env, digest) ?? json(404, 'ENDPOINT_NOT_FOUND', 'Unsupported endpoint'); }
       catch { return json(503, 'TEMPORARILY_UNAVAILABLE', 'Artifact service unavailable'); }
+    }
+    if (registryRoutes.has(`${request.method} ${url.pathname}`)) {
+      return registryRequest(request, env.DB, digest);
     }
     const now = Math.floor(Date.now() / 1000);
     if (trackingRoutes.has(`${request.method} ${url.pathname}`)) {

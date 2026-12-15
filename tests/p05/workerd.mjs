@@ -10,6 +10,7 @@ const mf = new Miniflare({ workers: [
   { config: { name: 'core', compatibilityDate: '2026-12-06', manifest: { mainModule: 'workers/core/index.mjs', modules: {
     'workers/core/index.mjs': { type: 'esm', contents: readFileSync(root + '/workers/core/index.mjs', 'utf8') },
     'workers/core/tracking.mjs': { type: 'esm', contents: readFileSync(root + '/workers/core/tracking.mjs', 'utf8') },
+    'workers/core/registry.mjs': { type: 'esm', contents: readFileSync(root + '/workers/core/registry.mjs', 'utf8') },
     'workers/core/artifacts.mjs': { type: 'esm', contents: readFileSync(root + '/workers/core/artifacts.mjs', 'utf8') },
     'workers/artifacts/grant.mjs': { type: 'esm', contents: readFileSync(root + '/workers/artifacts/grant.mjs', 'utf8') },
   } }, env: { DB: {type: 'd1', id: 'p05-db'} } } },

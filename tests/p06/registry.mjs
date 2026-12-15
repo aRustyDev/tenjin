@@ -1,0 +1,110 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+
+const name = 'tenjin-p06';
+const schema = readFileSync(new URL('../../workers/core/registry.sql', import.meta.url), 'utf8');
+
+async function modelLoads({ python, url, token, created, storage }) {
+  const child = spawn(python, [fileURLToPath(new URL('sdk.py', import.meta.url)), name, created.run], {
+    env: {
+      PATH: process.env.PATH, MLFLOW_TRACKING_URI: url, MLFLOW_REGISTRY_URI: url,
+      MLFLOW_TRACKING_TOKEN: token, MLFLOW_DISABLE_AGENT_HINT: '1',
+      MLFLOW_ENABLE_ARTIFACTS_PROGRESS_BAR: 'false', MLFLOW_HTTP_REQUEST_MAX_RETRIES: '0',
+    },
+    stdio: ['pipe', 'pipe', 'inherit'], timeout: 90000,
+  });
+  let expired = false;
+  const lines = createInterface({ input: child.stdout });
+  lines.on('line', line => {
+    if (line === 'expire') {
+      storage.advance(61000);
+      expired = true;
+      child.stdin.end('expired\n');
+    } else if (line.startsWith('PASS ')) console.log(line);
+  });
+  await new Promise((resolve, reject) => {
+    child.on('error', reject);
+    child.on('close', code => code === 0 ? resolve() : reject(Error(`P06 SDK exit ${code}`)));
+  });
+  assert.ok(expired);
+}
+
+export async function exerciseRegistry(fixture) {
+  const { db, url, token, created, storage } = fixture;
+  const trigger = schema.indexOf('CREATE TRIGGER');
+  for (const statement of schema.slice(0, trigger).split(';').filter(s => s.trim().replace(/^--.*$/gm, '').trim())) {
+    await db.prepare(statement).run();
+  }
+  await db.prepare(schema.slice(trigger)).run();
+  for (const action of ['read', 'write']) {
+    await db.prepare('INSERT INTO model_permissions VALUES (?,?,?)').bind('fixture', name, action).run();
+  }
+  await modelLoads(fixture);
+  const call = (path, body) => fetch(url + '/api/2.0/' + path, {
+    method: body ? 'POST' : 'GET', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  const version = 'mlflow/model-versions/create';
+  const alias = 'mlflow/registered-models/alias';
+  const renewal = 'mlflow-artifacts/presigned/registry/' + name + '/1/data/weights.txt';
+  const list = 'mlflow-artifacts/artifacts?path=registry/' + name + '/1';
+  const source = `runs:/${created.run}/model`;
+  const counts = async () => db.prepare(`SELECT
+    (SELECT count(*) FROM model_versions) AS versions,
+    (SELECT count(*) FROM model_version_files) AS pins,
+    (SELECT version FROM model_aliases WHERE alias='champion') AS target,
+    (SELECT count(*) FROM artifact_uploads) AS uploads`).first();
+  const before = await counts();
+  assert.deepEqual(before, { versions: 2, pins: 5, target: 2, uploads: 5 });
+  // Only the disposable catalog is seeded here. No provider request is made.
+  await db.prepare(`INSERT INTO artifact_uploads
+    (upload_id,experiment_id,run_id,path,object_key,num_parts,state)
+    VALUES ('partial',?,?,'partial/file','partial',1,'uploading'),
+           ('ambiguous',?,?,'model/data','ambiguous',1,'available')`)
+    .bind(created.experiment, created.run, created.experiment, created.run).run();
+  assert.equal((await call(version, { name, source: `runs:/${created.run}/partial` })).status, 404);
+  assert.equal((await call(version, { name, source })).status, 400);
+  await db.prepare("UPDATE artifact_uploads SET path='model/bad%2Ffile' WHERE upload_id='ambiguous'").run();
+  assert.equal((await call(version, { name, source })).status, 400);
+  await db.prepare("DELETE FROM artifact_uploads WHERE upload_id IN ('partial','ambiguous')").run();
+  assert.deepEqual(await counts(), before);
+  await assert.rejects(db.prepare(`DELETE FROM artifact_uploads WHERE upload_id=(
+    SELECT upload_id FROM model_version_files WHERE version=1 AND path='data/weights.txt')`).run(),
+    /FOREIGN KEY constraint failed/i);
+  console.log('PASS unpublished and ambiguous sources roll back, pinned generations resist deletion');
+  assert.equal((await call(version, { name, source: `runs:/${created.run}/missing` })).status, 404);
+  assert.equal((await call(version, { name, source: `mlflow-artifacts:/experiments/other/runs/${created.run}/artifacts/model` })).status, 404);
+  assert.equal((await call(version, { name, source, run_id: 'other' })).status, 400);
+  assert.equal((await call(version, { name, source: 'https://other.invalid/model' })).status, 400);
+  assert.equal((await call(version, { name, source: source + '/../nested' })).status, 400);
+  assert.equal((await call(alias, { name, alias: 'champion', version: '3' })).status, 404);
+  assert.equal((await call(alias, { name, alias: 'champion', version: ['1'] })).status, 400);
+  assert.equal((await call('mlflow/registered-models/create', { name: 'foreign' })).status, 403);
+  assert.equal((await call('mlflow-artifacts/mpu/create/registry/' + name + '/1', { path: 'bad', num_parts: 1 })).status, 400);
+  assert.equal((await call('mlflow-artifacts/presigned/registry/' + name + '/1/data/extra.txt')).status, 404);
+
+  await db.prepare("DELETE FROM permissions WHERE action='read'").run();
+  assert.equal((await call(alias, { name, alias: 'champion', version: '1' })).status, 404);
+  assert.equal((await call(version, { name, source })).status, 404);
+  assert.equal((await call(renewal)).status, 403);
+  assert.equal((await call(list)).status, 403);
+  await db.prepare("INSERT INTO permissions VALUES ('fixture',?,'read')").bind(created.experiment).run();
+  await db.prepare("DELETE FROM model_permissions WHERE action='write'").run();
+  assert.equal((await call(alias, { name, alias: 'champion', version: '1' })).status, 403);
+  assert.equal((await call(version, { name, source })).status, 403);
+  assert.equal((await call(renewal)).status, 200);
+  await db.prepare("DELETE FROM model_permissions WHERE action='read'").run();
+  assert.equal((await call(renewal)).status, 403);
+  assert.equal((await call(list)).status, 403);
+  await db.prepare("INSERT INTO model_permissions VALUES ('fixture',?,'read')").bind(name).run();
+  await db.prepare("UPDATE credentials SET revoked=1 WHERE id='fixture'").run();
+  assert.equal((await call(renewal)).status, 403);
+  assert.equal((await call(alias + '?name=' + name + '&alias=champion')).status, 403);
+  assert.deepEqual(await counts(), before);
+  assert.equal(storage.uploads.size, 0);
+  assert.equal(storage.objects.size, before.uploads);
+  console.log('PASS scoped Registry writes, denied renewal and unchanged snapshot after rejection');
+}
