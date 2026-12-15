@@ -32,6 +32,44 @@ async function modelLoads({ python, url, token, created, storage }) {
   assert.ok(expired);
 }
 
+// Combined proof only. P06 can run independently of the expiry migration.
+async function expireReplacement({ db, token, created, expiryCore }, call) {
+  const base = `experiments/${created.experiment}/runs/${created.run}/artifacts/model/data`;
+  const response = await call('mlflow-artifacts/mpu/create/' + base, { path: 'weights.txt', num_parts: 1 });
+  assert.equal(response.status, 200);
+  const receipt = await response.json();
+  const part = receipt.credentials[0];
+  assert.equal(new URL(part.url).hostname, '127.0.0.1');
+  assert.equal((await fetch(part.url, { method: 'PUT', body: 'abandoned', headers: part.headers })).status, 200);
+  const changed = await db.prepare(`UPDATE artifact_uploads SET upload_expires_at=0
+    WHERE run_id=? AND path='model/data/weights.txt'`).bind(created.run).run();
+  assert.equal(changed.meta.changes, 3);
+  const checkVersions = async () => {
+    for (const [version, expected] of [[1, '3\n'], [2, '5\n']]) {
+      const grant = await call(`mlflow-artifacts/presigned/registry/${name}/${version}/data/weights.txt`);
+      assert.equal(grant.status, 200);
+      const signed = await grant.json();
+      assert.equal(new URL(signed.url).hostname, '127.0.0.1');
+      const bytes = await fetch(signed.url, { headers: signed.headers });
+      assert.equal(bytes.status, 200);
+      assert.equal(await bytes.text(), expected);
+    }
+  };
+  const sweep = async () => {
+    const result = await expiryCore.fetch(new Request('http://core.internal/internal/artifacts/expire/' + created.experiment,
+      { method: 'POST', headers: { authorization: `Bearer ${token}` } }));
+    assert.equal(result.status, 200);
+    return result.json();
+  };
+  await checkVersions();
+  assert.deepEqual(await sweep(), { selected: 1, aborted: 1 });
+  assert.deepEqual(await sweep(), { selected: 0, aborted: 0 });
+  const row = await db.prepare('SELECT state FROM artifact_uploads WHERE upload_id=?').bind(receipt.upload_id).first();
+  assert.equal(row.state, 'aborted');
+  await checkVersions();
+  console.log('PASS expiry aborted only the abandoned replacement and preserved both pinned versions');
+}
+
 export async function exerciseRegistry(fixture) {
   const { db, url, token, created, storage } = fixture;
   const trigger = schema.indexOf('CREATE TRIGGER');
@@ -100,10 +138,13 @@ export async function exerciseRegistry(fixture) {
   assert.equal((await call(renewal)).status, 403);
   assert.equal((await call(list)).status, 403);
   await db.prepare("INSERT INTO model_permissions VALUES ('fixture',?,'read')").bind(name).run();
+  assert.deepEqual(await counts(), before);
+  if (fixture.expiryCore) await expireReplacement(fixture, call);
   await db.prepare("UPDATE credentials SET revoked=1 WHERE id='fixture'").run();
   assert.equal((await call(renewal)).status, 403);
   assert.equal((await call(alias + '?name=' + name + '&alias=champion')).status, 403);
-  assert.deepEqual(await counts(), before);
+  // The combined run retains one terminal abort receipt and no additional object.
+  assert.deepEqual(await counts(), { ...before, uploads: before.uploads + (fixture.expiryCore ? 1 : 0) });
   assert.equal(storage.uploads.size, 0);
   assert.equal(storage.objects.size, before.uploads);
   console.log('PASS scoped Registry writes, denied renewal and unchanged snapshot after rejection');

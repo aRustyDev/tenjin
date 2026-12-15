@@ -20,6 +20,10 @@ The harness creates a disposable database from `schema.sql`, `artifacts.sql`, `t
 3. Advance only the loopback origin's clock. Require 403 for the old URL and explicitly request another through the same resolved SDK repository. The renewed read, listing and all SHA-256 digests must match version 1. A fresh alias load must see version 2 and predict with the new weights. This uses the pinned SDK's URL helper to drive expiry and makes no claim about automatic client retries.
 4. Reject external sources, mismatched runs or experiments, path traversal, unpublished directories, file/directory collisions, missing targets and writes under a version root. Check that failed registration leaves no allocated version or file pins. A pinned upload must resist deletion. Withdrawing model or source access must prevent fresh reads and renewal. A previously signed URL remains valid until expiry.
 
+## Check the interaction with upload expiry
+
+When the Core upload-expiry migration and private sweep are present, replace `--p06` with `--p06-with-expiry`. This combined test starts a third upload to the same weights path and leaves it incomplete. It backdates all three deadlines in disposable D1, verifies both registered versions, runs the sweep twice and verifies both versions again. Exactly the incomplete replacement must be aborted. Replay must select zero uploads. The terminal receipt remains until fixture disposal.
+
 ## Boundaries and cleanup
 
 Core supports model create/get, version create/get, get-download-uri and alias set/get. Each version records the latest available upload ID for each relative path in a single D1 statement. Authorization is checked against the named model and source experiment. Lists and downloads use the numeric version root and pinned IDs. The source must be a managed run directory with unambiguous ASCII paths. Tags, arbitrary external URIs, deletion, search and hosted operation are outside this fixture.

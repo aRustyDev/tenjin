@@ -53,7 +53,9 @@ try {
   process.stdout.write(await invoke(['transfer',created.run,created.experiment]));
   assert.equal((await db.prepare("SELECT count(*) AS n FROM artifact_uploads WHERE state='available'").first()).n,1);
   console.log('PASS combined stock SDK through workerd, local D1 and loopback storage');
-  if (process.argv.includes('--p06')) {
-    await exerciseRegistry({ db, storage, python, token, url, created });
+  const withExpiry = process.argv.includes('--p06-with-expiry');
+  if (process.argv.includes('--p06') || withExpiry) {
+    const expiryCore = withExpiry ? await mf.getWorker('core') : null;
+    await exerciseRegistry({ db, storage, python, token, url, created, expiryCore });
   }
 } finally {await mf.dispose(); await storage.close();}
