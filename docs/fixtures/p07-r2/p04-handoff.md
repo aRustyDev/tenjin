@@ -1,0 +1,103 @@
+# P04 evidence handoff
+
+This draft records the PoC handoff for T01 and T04. The test target is Tenjin
+main at `1cf9bc4d9b08c190b17663346051b969c3d3f692`, with the local
+mid-transfer witness changes in this branch. The SDK oracle is
+[MLflow 3.18.0](../p01/oracle.json). The real storage target is the dedicated,
+private `woven-tenjin-r2-qualification` bucket in Woven. Gateway, Core,
+Transfer and D1 run locally; no hosted webhooks are configured.
+
+## Evidence already captured
+
+- P02 and P05: the local fixture uses a synthetic scoped credential and
+  creates the experiment and run through the stock SDK.
+- P03: on 2026-12-15, the stock SDK completed direct R2 upload and download of
+  zero-byte and 128 MiB artifacts. Their SHA-256 digests were
+  `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`
+  and `a626d17da2e502f5b4b8e3ebd23f0bf9daef6255688d8e0bb482b3ae3794a682`.
+- Recovery: the live fixture observed an SDK retry after a lost completion
+  reply, rejected a live claim, invoked private Core reconciliation after the
+  claim expired, and replayed the terminal outcome. The original and retry
+  reservations became available.
+- P06: the live witness loaded a multi-file model by version and alias, moved
+  the alias and replaced a file. Expired URL renewal retained the original
+  pinned digests; a fresh alias load returned the new version. Scoped
+  authorization, rejected registrations and abandoned-upload expiry passed.
+- Teardown of that run reconciled 11 creation intents into nine deleted
+  objects and two aborted uploads. The following read-only preflight found
+  zero objects and zero multipart uploads.
+
+The two lost-completion reservations appeared in the protected journal after
+the first expiry-abort case. Their sanitized correlation labels are below.
+Each label is the first 12 hexadecimal characters of the SHA-256 digest of
+the corresponding identifier. These labels are for correlation, not a
+replacement for the protected receipts.
+
+| Reservation | Upload receipt | Provider receipt | Object key | Teardown |
+| --- | --- | --- | --- | --- |
+| Original | `9f2b9f655e07` | `39de56208ccb` | `4dfe1082b26e` | Deleted |
+| SDK retry | `178431830719` | `1bd0e5683d86` | `5b69d4e6d411` | Deleted |
+
+## P03 mid-transfer and retirement
+
+On 2026-12-15 the live R2 witness passed the interruption and recovery case.
+The client flushed one MiB of an eight MiB declared PUT to the socket and
+closed the connection before sending the rest. The artifact remained hidden.
+The retry used the original upload and provider receipt, Core acquired its
+completion claim and published the artifact, and completion replay succeeded.
+The retrieved five-byte content matched `retry`, whose SHA-256 digest is
+`06b29bb318814108e94270528fe7994c096308b3692923723bf1ae6f98d50b4f`.
+
+The interrupted upload's sanitized receipt, provider and object-key labels
+are `612ad9210e33`, `13a5e7ab79de` and `85db086c0f43`. The journal
+records creating, uploading, completing and deleted, in order. The local
+control confirms a server received an incomplete body. R2 does not expose an
+independent receipt confirming how many interrupted bytes it received.
+
+The live fixture reconciled 12 creation intents into ten deleted objects and
+two aborted uploads. Its separate post-run read-only preflight confirmed
+empty object and multipart inventories and passed privacy, lifecycle, locks,
+notifications and credential-scope checks. An independent chat subsequently
+reconciled all 23 creation intents across the two runs and used the existing
+Woven provisioning credential for separate read-only S3 listings. Both
+complete listings returned zero objects and zero multipart uploads. The chat
+also independently confirmed privacy, locks, lifecycle and the no-notification
+configuration.
+
+The synthetic local credential was revoked by the fixture. On 2026-12-15 the
+dedicated R2 object and inspector tokens were deleted. Cloudflare token
+readback returned 404 for each. After propagation, an S3 listing using the
+former object credential returned 401, and Cloudflare verification using the
+former inspector credential returned 401. The temporary token-management
+issuer was also deleted and its verification returned 401. The object key
+briefly remained usable immediately after deletion; see Cloudflare's
+[R2 IAM consistency behavior](https://developers.cloudflare.com/r2/reference/consistency/).
+The disabled credential values remain in 1Password for operator cleanup.
+The independent chat tested all three retired credentials and observed 401
+responses. Its Woven credential could not independently read token records;
+the original retirement output records 404 for both fixture token records.
+
+On 2026-12-15 OpenTofu applied a plan containing only the dedicated bucket
+deletion. Cloudflare bucket readback returned HTTP 404 with code 10006, and
+the local OpenTofu state listed no resources. The protected state backup in
+1Password was updated and verified against the post-retirement state. An
+independent chat repeated the authenticated Cloudflare bucket read at
+17:10:30 EST and confirmed HTTP 404 and error code 10006.
+
+The original protected journal and log remain outside the repository under
+`/private/tmp/tenjin-r2-infrastructure/`. They contain identifiers and must
+not be published. The fixture resources and scoped credentials are retired;
+the disabled 1Password entries remain for operator cleanup.
+
+## Handoff to T01 and T04
+
+T01 should use the pinned SDK oracle and the P02/P06 assertions above. T04
+should adapt the interrupted PUT, lost-completion and expiry cases in
+`tests/integration/r2-workerd.mjs`. Preserve the original upload receipt and
+provider identity, hide incomplete state, require the guarded transition and
+check terminal replay. Repeat these cases against the hosted reconciliation
+workflow; local Core execution does not establish hosted workflow behavior.
+
+The recorded mid-transfer check demonstrates bytes accepted by the client
+socket before interruption. The local control demonstrates server receipt;
+the R2 service does not expose a separate partial-body receipt.
