@@ -38,3 +38,87 @@ test('refuses mismatched account endpoint before any remote request', async () =
     api: async () => { throw Error('unexpected network'); }, inventory: async () => { throw Error('unexpected network'); },
   }), /endpoint does not match/);
 });
+
+test('accepts only the exact no-configuration response for the verified bucket', async () => {
+  const missing = () => Object.assign(new Error('request failed'), { status: 404, codes: [11015],
+    messages: [`No event notification config found for bucket '${bucket}': no configurations found for bucket.`] });
+  const normal = fixture();
+  const withError = (error, original = normal.api) => ({
+    ...normal, api: async (...args) => args[0].includes('event_notifications') ? Promise.reject(error) : original(...args),
+  });
+  const result = await preflight(env, withError(missing()));
+  assert.equal(result.checks.notifications, 'pass');
+  for (const error of [
+    Object.assign(missing(), { status: 403 }),
+    Object.assign(missing(), { codes: [10000] }),
+    Object.assign(missing(), { codes: [11015, 999] }),
+    Object.assign(missing(), { messages: ['no configurations found for bucket'] }),
+    Object.assign(missing(), { messages: [`No event notification config found for bucket 'foreign': no configurations found for bucket.`] }),
+    Object.assign(new Error('request failed'), { status: 404 }),
+  ]) {
+    await assert.rejects(preflight(env, withError(error)), err => err.checks.notifications === 'blocked');
+  }
+  let inspected = false;
+  const foreign = {
+    ...normal, api: async path => {
+      if (path.includes('event_notifications')) inspected = true;
+      if (path.endsWith('/' + bucket)) return { name: 'foreign' };
+      return normal.api(path);
+    },
+    inventory: async () => { throw Error('inventory should be skipped'); },
+  };
+  await assert.rejects(preflight(env, foreign), err =>
+    err.checks.identity === 'blocked' && err.checks.notifications === 'skipped' && err.checks.inventory === 'skipped');
+  assert.equal(inspected, false);
+});
+
+test('reports independent failures without exposing details and fails closed on unknown inventory', async () => {
+  const denied = fixture();
+  denied.api = async path => {
+    if (path.includes('/tokens/')) throw Error('SECRET-MUST-NEVER-APPEAR');
+    return fixture({ lifecycle: false }).api(path);
+  };
+  denied.inventory = async () => ({ objects: 0 });
+  await assert.rejects(preflight(env, denied), err => {
+    assert.equal(err.checks.identity, 'pass');
+    assert.equal(err.checks.privacy, 'pass');
+    assert.equal(err.checks.lifecycle, 'blocked');
+    assert.equal(err.checks.inventory, 'blocked');
+    assert.equal(err.checks.credentialScope, 'blocked');
+    assert.equal(err.checks.notifications, 'pass');
+    assert.ok(!JSON.stringify(err.checks).includes('SECRET-MUST-NEVER-APPEAR'));
+    return true;
+  });
+});
+
+test('reports bucket configuration when object credentials are missing', async () => {
+  let inventoryCalled = false;
+  const inputs = { ...env, R2_ACCESS_KEY_ID: '', R2_SECRET_ACCESS_KEY: '' };
+  const local = { ...fixture(), inventory: async () => { inventoryCalled = true; } };
+  await assert.rejects(preflight(inputs, local), err => {
+    assert.equal(err.checks.identity, 'pass');
+    assert.equal(err.checks.privacy, 'pass');
+    assert.equal(err.checks.lifecycle, 'pass');
+    assert.equal(err.checks.notifications, 'pass');
+    assert.equal(err.checks.inventory, 'blocked');
+    assert.equal(err.checks.credentialScope, 'blocked');
+    return true;
+  });
+  assert.equal(inventoryCalled, false);
+});
+
+test('extracts the no-configuration response from the real Cloudflare HTTP adapter', async t => {
+  const previous = globalThis.fetch;
+  t.after(() => { globalThis.fetch = previous; });
+  const normal = fixture();
+  globalThis.fetch = async url => {
+    const path = new URL(url).pathname.replace('/client/v4/', '');
+    if (path.includes('event_notifications')) {
+      return Response.json({ success: false, errors: [{ code: 11015,
+        message: `No event notification config found for bucket '${bucket}': no configurations found for bucket.` }] }, { status: 404 });
+    }
+    return Response.json({ success: true, result: await normal.api(path) });
+  };
+  const result = await preflight(env, { inventory: normal.inventory });
+  assert.equal(result.checks.notifications, 'pass');
+});

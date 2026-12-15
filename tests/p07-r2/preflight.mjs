@@ -4,46 +4,84 @@ import { ListMultipartUploadsCommand, ListObjectsV2Command, S3Client } from '@aw
 export async function preflight(env, { api = cfApi, inventory = r2Inventory } = {}) {
   const { CF_ACCOUNT_ID: account, CF_API_TOKEN: token, R2_BUCKET: bucket,
     R2_ENDPOINT: endpoint, R2_ACCESS_KEY_ID: key, R2_SECRET_ACCESS_KEY: secret } = env;
-  if (!/^[a-f0-9]{32}$/.test(account || '') || !/^[a-f0-9]{32}$/.test(key || '') ||
-      !token || !secret || !/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket || '')) {
-    throw Error('Missing or malformed account, bucket, management token, or R2 credential');
+  if (!/^[a-f0-9]{32}$/.test(account || '') || !/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket || '')) {
+    throw Error('Missing or malformed account or bucket');
   }
   const jurisdiction = env.R2_JURISDICTION || 'default';
   if (!['default', 'eu', 'us', 'fedramp'].includes(jurisdiction)) throw Error('Invalid R2 jurisdiction');
   const expected = `https://${account}${jurisdiction === 'default' ? '' : '.' + jurisdiction}.r2.cloudflarestorage.com`;
-  if (endpoint !== expected) throw Error('R2 endpoint does not match account and jurisdiction');
+  if (endpoint && endpoint !== expected) throw Error('R2 endpoint does not match account and jurisdiction');
   const resource = `com.cloudflare.edge.r2.bucket.${account}_${jurisdiction}_${bucket}`;
   const path = `accounts/${account}/r2/buckets/${encodeURIComponent(bucket)}`;
   const options = { token, jurisdiction };
-  const meta = await api(path, options);
-  if (meta.name !== bucket) throw Error('Bucket identity mismatch');
-  const managed = await api(`${path}/domains/managed`, options);
-  const custom = await api(`${path}/domains/custom`, options);
-  if (managed.enabled !== false || !Array.isArray(custom.domains) || custom.domains.length) throw Error('Bucket public access is enabled or unknown');
-  const lifecycle = await api(`${path}/lifecycle`, options);
-  if (!Array.isArray(lifecycle.rules) || !lifecycle.rules.some(r => r.enabled && !r.conditions?.prefix && r.abortMultipartUploadsTransition)) {
-    throw Error('No bucket-wide incomplete multipart lifecycle');
+  const checks = {};
+  const check = async (name, fn) => {
+    try { await fn(); checks[name] = 'pass'; }
+    catch { checks[name] = 'blocked'; }
+  };
+  // Verify identity before any dependent bucket inspection or inventory request.
+  await check('identity', async () => {
+    if (!token) throw Error('Missing management credential');
+    const meta = await api(path, options);
+    if (meta?.name !== bucket) throw Error('Bucket identity mismatch');
+  });
+  if (checks.identity === 'pass') {
+    await Promise.all([
+      check('privacy', async () => {
+        const [managed, custom] = await Promise.all([
+          api(`${path}/domains/managed`, options), api(`${path}/domains/custom`, options),
+        ]);
+        if (managed?.enabled !== false || !Array.isArray(custom?.domains) || custom.domains.length) throw Error('Public access enabled or unknown');
+      }),
+      check('lifecycle', async () => {
+        const lifecycle = await api(`${path}/lifecycle`, options);
+        if (!Array.isArray(lifecycle?.rules) || !lifecycle.rules.some(r => r.enabled && !r.conditions?.prefix && r.abortMultipartUploadsTransition)) throw Error('Missing lifecycle');
+      }),
+      check('locks', async () => {
+        const lock = await api(`${path}/lock`, options);
+        if (!Array.isArray(lock?.rules) || lock.rules.length) throw Error('Locks enabled or unknown');
+      }),
+      check('notifications', async () => {
+        let notification;
+        try {
+          notification = await api(`accounts/${account}/event_notifications/r2/${encodeURIComponent(bucket)}/configuration`, options);
+        } catch (error) {
+          // The exact Cloudflare response means this verified bucket has no config.
+          if (error.status === 404 && error.codes?.length === 1 && error.codes[0] === 11015 &&
+              error.messages?.length === 1 && error.messages[0] === `No event notification config found for bucket '${bucket}': no configurations found for bucket.`) return;
+          throw error;
+        }
+        if (!Array.isArray(notification?.queues) || notification.queues.length) throw Error('Notifications exist or unknown');
+      }),
+      check('inventory', async () => {
+        if (!/^[a-f0-9]{32}$/.test(key || '') || !secret || endpoint !== expected) throw Error('Missing inventory credential or endpoint');
+        const contents = await inventory(env);
+        if (contents?.objects !== 0 || contents?.uploads !== 0) throw Error('Inventory nonempty or unknown');
+      }),
+    ]);
+  } else {
+    for (const name of ['privacy', 'lifecycle', 'locks', 'notifications', 'inventory']) checks[name] = 'skipped';
   }
-  const lock = await api(`${path}/lock`, options);
-  if (!Array.isArray(lock.rules) || lock.rules.length) throw Error('Bucket has retention rules or their state is unknown');
-  // Both token families are tried; an inaccessible policy cannot establish scope.
-  let policy;
-  for (const candidate of [`accounts/${account}/tokens/${key}`, `user/tokens/${key}`]) {
-    try { policy = await api(candidate, { token }); break; } catch { /* try the other family */ }
+  // Both token families are tried. A denied or ambiguous policy blocks qualification.
+  await check('credentialScope', async () => {
+    if (!token || !/^[a-f0-9]{32}$/.test(key || '')) throw Error('Missing management credential or token ID');
+    let policy;
+    for (const candidate of [`accounts/${account}/tokens/${key}`, `user/tokens/${key}`]) {
+      try { policy = await api(candidate, { token }); break; } catch { /* try the other family */ }
+    }
+    if (!policy || policy.status !== 'active' || !Array.isArray(policy.policies) || policy.policies.length !== 1) throw Error('Policy unavailable or ambiguous');
+    const [rule] = policy.policies;
+    const groups = rule.permission_groups?.map(g => g.name).sort();
+    if (rule.effect !== 'allow' || JSON.stringify(Object.keys(rule.resources || {})) !== JSON.stringify([resource]) ||
+        rule.resources[resource] !== '*' || !groups?.includes('Workers R2 Storage Bucket Item Write') ||
+        groups.some(group => !['Workers R2 Storage Bucket Item Read', 'Workers R2 Storage Bucket Item Write'].includes(group))) throw Error('Policy outside scope');
+  });
+  if (Object.values(checks).some(status => status !== 'pass')) {
+    const error = Error('R2 preflight blocked');
+    error.checks = checks;
+    throw error;
   }
-  if (!policy || policy.status !== 'active' || !Array.isArray(policy.policies) || policy.policies.length !== 1) throw Error('R2 token policy unavailable or not exclusively scoped');
-  const [rule] = policy.policies;
-  const groups = rule.permission_groups?.map(g => g.name).sort();
-  if (rule.effect !== 'allow' || JSON.stringify(Object.keys(rule.resources || {})) !== JSON.stringify([resource]) ||
-      rule.resources[resource] !== '*' || !groups?.includes('Workers R2 Storage Bucket Item Write') ||
-      groups.some(group => !['Workers R2 Storage Bucket Item Read', 'Workers R2 Storage Bucket Item Write'].includes(group))) {
-    throw Error('R2 token does not have exactly bucket-scoped object read/write');
-  }
-  const notification = await api(`accounts/${account}/event_notifications/r2/${encodeURIComponent(bucket)}/configuration`, options);
-  if (!Array.isArray(notification.queues) || notification.queues.length) throw Error('R2 notifications exist or cannot be verified');
-  const contents = await inventory(env);
-  if (contents.objects || contents.uploads) throw Error('Fixture bucket is not empty');
-  return { account, bucket, jurisdiction, empty: true, private: true, scoped: true };
+  return { account, bucket, jurisdiction, empty: true, private: true, scoped: true, checks };
 }
 
 async function cfApi(path, { token, jurisdiction }) {
@@ -51,7 +89,13 @@ async function cfApi(path, { token, jurisdiction }) {
   if (jurisdiction && jurisdiction !== 'default') headers['cf-r2-jurisdiction'] = jurisdiction;
   const response = await fetch(`https://api.cloudflare.com/client/v4/${path}`, { headers });
   const result = await response.json();
-  if (!response.ok || !result.success) throw Error(`Cloudflare metadata request failed (${response.status})`);
+  if (!response.ok || !result.success) {
+    const error = Error(`Cloudflare metadata request failed (${response.status})`);
+    error.status = response.status;
+    error.codes = Array.isArray(result.errors) ? result.errors.map(item => item.code) : [];
+    error.messages = Array.isArray(result.errors) ? result.errors.map(item => item.message) : [];
+    throw error;
+  }
   return result.result;
 }
 
@@ -67,6 +111,6 @@ async function r2Inventory(env) {
 
 if (process.argv[1] && import.meta.url === new URL(process.argv[1], 'file://').href) {
   preflight(process.env).then(result => console.log(JSON.stringify(result))).catch(error => {
-    console.error(`BLOCKED: ${error.message}`); process.exitCode = 1;
+    console.error(JSON.stringify({ status: 'blocked', reason: error.message, ...(error.checks ? { checks: error.checks } : {}) })); process.exitCode = 1;
   });
 }
