@@ -1,0 +1,222 @@
+{
+  "cases": [
+    {
+      "error": "INVALID_PARAMETER_VALUE",
+      "method": "POST",
+      "path": "/api/2.0/mlflow/runs/log-parameter",
+      "request": [
+        "key",
+        "run_id",
+        "value"
+      ],
+      "response": [
+        "error_class",
+        "error_code",
+        "message",
+        "sqlstate"
+      ],
+      "retry": "set",
+      "status": 400
+    },
+    {
+      "error": "RESOURCE_ALREADY_EXISTS",
+      "method": "POST",
+      "path": "/api/2.0/mlflow/experiments/create",
+      "request": [
+        "name"
+      ],
+      "response": [
+        "error_class",
+        "error_code",
+        "message",
+        "sqlstate"
+      ],
+      "retry": "create",
+      "status": 400
+    },
+    {
+      "error": "RESOURCE_DOES_NOT_EXIST",
+      "method": "GET",
+      "path": "/api/2.0/mlflow/runs/get",
+      "request": [
+        "run_id"
+      ],
+      "response": [
+        "error_class",
+        "error_code",
+        "message",
+        "sqlstate"
+      ],
+      "retry": "read",
+      "status": 404
+    },
+    {
+      "error": null,
+      "method": "GET",
+      "path": "/api/2.0/mlflow/logged-models/{model_id}",
+      "request": [
+        "model_id"
+      ],
+      "response": [
+        "model"
+      ],
+      "retry": "read",
+      "status": 200
+    },
+    {
+      "error": null,
+      "method": "GET",
+      "path": "/api/2.0/mlflow/model-versions/get",
+      "request": [
+        "name",
+        "version"
+      ],
+      "response": [
+        "model_version"
+      ],
+      "retry": "read",
+      "status": 200
+    },
+    {
+      "error": null,
+      "method": "GET",
+      "path": "/api/2.0/mlflow/runs/get",
+      "request": [
+        "run_id",
+        "run_uuid"
+      ],
+      "response": [
+        "run"
+      ],
+      "retry": "read",
+      "status": 200
+    },
+    {
+      "error": null,
+      "method": "POST",
+      "path": "/api/2.0/mlflow/experiments/create",
+      "request": [
+        "name"
+      ],
+      "response": [
+        "experiment_id"
+      ],
+      "retry": "create",
+      "status": 200
+    },
+    {
+      "error": null,
+      "method": "POST",
+      "path": "/api/2.0/mlflow/logged-models",
+      "request": [
+        "experiment_id",
+        "name",
+        "source_run_id"
+      ],
+      "response": [
+        "model"
+      ],
+      "retry": "create",
+      "status": 200
+    },
+    {
+      "error": null,
+      "method": "POST",
+      "path": "/api/2.0/mlflow/model-versions/create",
+      "request": [
+        "model_id",
+        "name",
+        "run_id",
+        "source"
+      ],
+      "response": [
+        "model_version"
+      ],
+      "retry": "create",
+      "status": 200
+    },
+    {
+      "error": null,
+      "method": "POST",
+      "path": "/api/2.0/mlflow/registered-models/create",
+      "request": [
+        "name"
+      ],
+      "response": [
+        "registered_model"
+      ],
+      "retry": "create",
+      "status": 200
+    },
+    {
+      "error": null,
+      "method": "POST",
+      "path": "/api/2.0/mlflow/runs/create",
+      "request": [
+        "experiment_id",
+        "run_name",
+        "start_time",
+        "user_id"
+      ],
+      "response": [
+        "run"
+      ],
+      "retry": "create",
+      "status": 200
+    },
+    {
+      "error": null,
+      "method": "POST",
+      "path": "/api/2.0/mlflow/runs/log-inputs",
+      "request": [
+        "datasets",
+        "run_id"
+      ],
+      "response": [],
+      "retry": "batch",
+      "status": 200
+    },
+    {
+      "error": null,
+      "method": "POST",
+      "path": "/api/2.0/mlflow/runs/log-parameter",
+      "request": [
+        "key",
+        "run_id",
+        "run_uuid",
+        "value"
+      ],
+      "response": [],
+      "retry": "set",
+      "status": 200
+    }
+  ],
+  "mlflow": "3.18.0",
+  "relationships": {
+    "dataset": {
+      "digest": "12345678",
+      "name": "t01-dataset"
+    },
+    "logged-model": {
+      "name": "t01-logged-model",
+      "source_run": "run",
+      "versions": [
+        "registry-version"
+      ]
+    },
+    "registry-version": {
+      "expected_model": "logged-model",
+      "model_link_passed": false,
+      "name": "t01-registry",
+      "observed_model": null,
+      "raw_model_id_matches": false,
+      "raw_model_id_present": false,
+      "source": "logged-model.artifacts",
+      "source_run": "run"
+    },
+    "run": {
+      "dataset_input": "dataset"
+    }
+  },
+  "upstream": "ba41106d110b67096384da12b6b85473457598db"
+}
