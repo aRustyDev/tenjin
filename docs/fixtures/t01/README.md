@@ -15,14 +15,23 @@ database and removes them after the run. Dataset input, run output, source run
 and Registry source-run reads are asserted using fresh IDs. The output uses
 stable labels so independent allocations can be compared.
 
-Two local runs on 2026-12-15 matched before the raw readback check was added.
-A subsequent run recorded the [normalized result](lineage.json), including
-the raw API readback. The script exits nonzero when a required relationship fails. The Registry readback omitted
-`model_id` even though the client supplied it to create. Inspection of the
-pinned `mlflow.store.model_registry.sqlalchemy_store.SqlAlchemyStore.create_model_version`
-shows that the SQL model version constructor does not persist the argument.
-The expected and observed values remain separate in the fixture. T01 cannot
-pass the required Registry-to-logged-model relationship until this discrepancy
-is resolved or dispositioned against an appropriate pinned upstream oracle.
-The existing candidate comparisons and many route-specific error cases remain
-open. Hosted webhooks are not configured or exercised.
+The [normalized result](lineage.json) records the pinned upstream response.
+The Registry accepts `model_id`, but the SQL version constructor and the
+version protobuf conversions omit it from raw and SDK readback. Preserve that
+observation as a compatibility constraint. The artifact-location source is
+retained as a separate control.
+
+For the direct relationship, create a version with the exact source
+`models:/<logged-model-id>` and matching `model_id`. Both the raw API and the
+SDK must read the exact source back, using the model ID allocated in that run.
+The run input and output, model source run and Registry source run must match.
+The model's `mlflow.modelVersions` reverse tag is a cross-check. A mismatched
+source and ID must return `INVALID_PARAMETER_VALUE` without an additional
+version or an association on the wrong model. T02 and M02 should compare the
+stable labels against their own allocated IDs, never copy IDs from this oracle.
+
+This resolves the relationship representation for the pinned oracle. It does
+not complete the T01 endpoint matrix. Candidate comparisons and route-specific
+error cases remain open through T08. Draft PR #19 captures a supplemental
+artifact-source and route snapshot independently. Hosted webhooks are not
+configured or exercised.
