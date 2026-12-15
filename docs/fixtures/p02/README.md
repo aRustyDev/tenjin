@@ -1,0 +1,7 @@
+# P02 local tracking
+
+This local slice implements scoped experiment and run creation plus parameter, metric and run-tag writes and reads. Create permission is explicitly provisioned with `experiment_creators`; creating an experiment atomically gives the creating credential read and write permissions for that experiment. Artifact permission is separate. Apply `workers/core/schema.sql` then `workers/core/tracking.sql` to a fresh local database.
+
+With Python 3.12 and the pinned P01 requirements installed, run `PYTHON=/path/to/python node tests/p02/sdk.mjs`. The harness uses a disposable in-memory SQLite database and a loopback gateway. It exercises the unchanged MLflow 3.18.0 SDK and checks denial of foreign and revoked credentials. Run `MINIFLARE_MODULE=/path/to/miniflare/dist/src/index.js PYTHON=/path/to/python node tests/p02/workerd.mjs` to exercise the same SDK through workerd and local D1. Run `node --test tests/p05/identity.test.mjs` and `MINIFLARE_MODULE=/path/to/miniflare/dist/src/index.js node tests/p05/workerd.mjs` for the existing identity regression suite and Workers service binding checks.
+
+The slice does not implement arbitrary experiment artifact locations or tags at experiment creation, run termination, batch logging, or a hosted release. Local synthetic credentials and data are discarded when the harness exits. P07 must qualify managed artifact access independently.
