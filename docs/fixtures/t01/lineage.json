@@ -19,6 +19,8 @@
     "model_link_passed": false,
     "name": "t01-registry",
     "observed_model": null,
+    "raw_model_id_matches": false,
+    "raw_model_id_present": false,
     "source_run": "run"
   },
   "run": {

@@ -15,8 +15,9 @@ database and removes them after the run. Dataset input, run output, source run
 and Registry source-run reads are asserted using fresh IDs. The output uses
 stable labels so independent allocations can be compared.
 
-The two local runs on 2026-12-15 matched ([normalized result](lineage.json)).
-The script exits nonzero when a required relationship fails. The Registry readback omitted
+Two local runs on 2026-12-15 matched before the raw readback check was added.
+A subsequent run recorded the [normalized result](lineage.json), including
+the raw API readback. The script exits nonzero when a required relationship fails. The Registry readback omitted
 `model_id` even though the client supplied it to create. Inspection of the
 pinned `mlflow.store.model_registry.sqlalchemy_store.SqlAlchemyStore.create_model_version`
 shows that the SQL model version constructor does not persist the argument.

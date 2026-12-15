@@ -50,6 +50,9 @@ def capture():
                 loaded_run = client.get_run(run.info.run_id)
                 loaded_model = client.get_logged_model(model.model_id)
                 loaded_version = client.get_model_version('t01-registry', version.version)
+                raw_version = requests.get(url + '/api/2.0/mlflow/model-versions/get', params={'name': 't01-registry', 'version': version.version}, timeout=10)
+                raw_version.raise_for_status()
+                raw_model_id = raw_version.json()['model_version'].get('model_id')
                 empty_page = client.search_experiments(filter_string="name = 't01-no-such-experiment'")
                 assert list(empty_page) == []
                 assert loaded_run.inputs.dataset_inputs[0].dataset.name == 't01-dataset'
@@ -58,7 +61,7 @@ def capture():
                 assert loaded_version.run_id == run.info.run_id
                 assert loaded_run.outputs.model_outputs[0].model_id == model.model_id
                 model_link = 'logged-model' if loaded_version.model_id == model.model_id else None
-                return {'sdk': '3.18.0', 'empty_experiment_search': {'count': 0, 'has_next_page': bool(empty_page.token)}, 'dataset': {'label': 'dataset', 'name': 't01-dataset', 'digest': '12345678'}, 'run': {'label': 'run', 'dataset_input': 'dataset', 'model_output': 'logged-model'}, 'logged_model': {'label': 'logged-model', 'name': 't01-logged-model', 'source_run': 'run'}, 'registry_version': {'label': 'registry-version', 'name': 't01-registry', 'source_run': 'run', 'expected_model': 'logged-model', 'observed_model': model_link, 'model_link_passed': model_link is not None}}
+                return {'sdk': '3.18.0', 'empty_experiment_search': {'count': 0, 'has_next_page': bool(empty_page.token)}, 'dataset': {'label': 'dataset', 'name': 't01-dataset', 'digest': '12345678'}, 'run': {'label': 'run', 'dataset_input': 'dataset', 'model_output': 'logged-model'}, 'logged_model': {'label': 'logged-model', 'name': 't01-logged-model', 'source_run': 'run'}, 'registry_version': {'label': 'registry-version', 'name': 't01-registry', 'source_run': 'run', 'expected_model': 'logged-model', 'observed_model': model_link, 'raw_model_id_present': bool(raw_model_id), 'raw_model_id_matches': raw_model_id == model.model_id, 'model_link_passed': model_link is not None and raw_model_id == model.model_id}}
             finally:
                 server.terminate()
                 try:
