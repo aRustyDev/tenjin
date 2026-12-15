@@ -46,3 +46,22 @@ CREATE TRIGGER registry_alias_changed AFTER UPDATE OF version ON model_aliases B
   INSERT INTO registry_events VALUES (lower(hex(randomblob(16))), 'model_version_alias.created',
     json_object('name',NEW.name,'alias',NEW.alias,'version',CAST(NEW.version AS TEXT)));
 END;
+
+-- Tracking projections are updated inside the same statement as the source.
+CREATE VIRTUAL TABLE tracking_search USING fts5(entity, entity_id UNINDEXED, content);
+INSERT INTO tracking_search SELECT 'experiment',experiment_id,name FROM experiments;
+INSERT INTO tracking_search SELECT 'run',run_id,run_name FROM runs;
+INSERT INTO tracking_search SELECT 'tag',run_id,key || ' ' || value FROM run_tags;
+CREATE TRIGGER tracking_experiment_created AFTER INSERT ON experiments BEGIN
+  INSERT INTO tracking_search VALUES ('experiment',NEW.experiment_id,NEW.name);
+END;
+CREATE TRIGGER tracking_run_created AFTER INSERT ON runs BEGIN
+  INSERT INTO tracking_search VALUES ('run',NEW.run_id,NEW.run_name);
+END;
+CREATE TRIGGER tracking_tag_created AFTER INSERT ON run_tags BEGIN
+  INSERT INTO tracking_search VALUES ('tag',NEW.run_id,NEW.key || ' ' || NEW.value);
+END;
+CREATE TRIGGER tracking_tag_updated AFTER UPDATE OF value ON run_tags BEGIN
+  DELETE FROM tracking_search WHERE entity='tag' AND entity_id=OLD.run_id AND content=OLD.key || ' ' || OLD.value;
+  INSERT INTO tracking_search VALUES ('tag',NEW.run_id,NEW.key || ' ' || NEW.value);
+END;
