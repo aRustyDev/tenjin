@@ -5,6 +5,11 @@ import sys
 import tempfile
 import hashlib
 
+if os.environ.get('TENJIN_DISABLE_REDIRECTS') == '1':
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / 'p06'))
+    from no_redirect import install
+    install()
+
 import mlflow
 from mlflow import MlflowClient
 

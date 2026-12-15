@@ -6,7 +6,10 @@ import { openSync, writeSync, closeSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { DeleteObjectCommand, HeadObjectCommand, ListObjectsV2Command, ListMultipartUploadsCommand, S3Client } from '@aws-sdk/client-s3';
 import { preflight } from '../p07-r2/preflight.mjs';
+import { exerciseRegistry } from '../p06/registry.mjs';
+import { validateDestination } from '../p06/destination.mjs';
 const live = process.env.TENJIN_R2_LIVE === '1';
+const withP06 = process.argv.includes('--p06');
 let journal;
 if (live) {
   await preflight(process.env);
@@ -26,6 +29,12 @@ const r2 = live ? null : new Miniflare({ workers: [{ config: { name: 'r2-fixture
   manifest: { mainModule: 'fixture.mjs', modules: { 'fixture.mjs': { type: 'esm', contents: 'export default { fetch() { return new Response("fixture"); } }' } } },
   env: { BUCKET: { type: 'r2', name: 'tenjin-p07-fixture', dev: { experimentalS3Credentials: { accessKeyId: 'test-access', secretAccessKey: 'test-secret' } } } } } }] });
 const endpoint=live ? process.env.R2_ENDPOINT : (await r2.ready).toString().replace(/\/$/,'')+'/cdn-cgi/local/r2/s3';
+const bucket=live ? process.env.R2_BUCKET : 'tenjin-p07-fixture';
+// Validate every signed destination before exposing it to a client, including
+// the stock SDK's multipart and model download operations.
+function validateUrl(value) {
+  validateDestination(value, endpoint, bucket);
+}
 const bundle=process.env.P07_R2_BUNDLE || '/private/tmp/tenjin-p07-r2-bundle/r2-storage.js';
 const date='2026-12-06';
 let mf;
@@ -36,6 +45,12 @@ const storage = { type:'fetcher', handler: async request => {
   if (action === 'create') record({ state:'creating', key:operation.key, uploadId:operation.uploadId });
   if (action === 'complete') record({ state:'completing', key:operation.key, uploadId:operation.uploadId, providerUploadId:operation.providerUploadId });
   const response = await (await mf.getWorker('r2-adapter')).fetch(request);
+  if (response.ok && (action === 'issue' || action === 'download')) {
+    const signed = await response.clone().json();
+    const urls = action === 'issue' ? signed.credentials?.map(item => item.url) : [signed.url];
+    if (!Array.isArray(urls) || urls.length === 0) throw Error('Missing signed destinations');
+    for (const url of urls) validateUrl(url);
+  }
   if (action === 'create' && response.ok) record({ state:'uploading', key:operation.key, uploadId:operation.uploadId, providerUploadId:(await response.clone().json()).providerUploadId });
   if (action === 'complete' && response.ok && loseComplete) {
     loseComplete = false;
@@ -53,7 +68,7 @@ mf=new Miniflare({workers:[
   {config:{name:'transfer',compatibilityDate:date,manifest:{mainModule:'workers/artifacts/transfer.mjs',modules:{
     'workers/artifacts/transfer.mjs':file('workers/artifacts/transfer.mjs'),'workers/artifacts/grant.mjs':file('workers/artifacts/grant.mjs')}},
     env:{GRANT_VERIFY_KEY:{type:'text',value:publicKey},GRANT_KEY_ID:{type:'text',value:'test-key'},STORAGE:storage}}},
-  {config:{name:'r2-adapter',compatibilityDate:date,compatibilityFlags:['nodejs_compat'],manifest:{mainModule:'adapter.js',modules:{'adapter.js':{type:'esm',contents:readFileSync(bundle,'utf8')}}}, env:{R2_ENDPOINT:{type:'text',value:endpoint},R2_BUCKET:{type:'text',value:live ? process.env.R2_BUCKET : 'tenjin-p07-fixture'},R2_ACCESS_KEY_ID:{type:'text',value:live ? process.env.R2_ACCESS_KEY_ID : 'test-access'},R2_SECRET_ACCESS_KEY:{type:'text',value:live ? process.env.R2_SECRET_ACCESS_KEY : 'test-secret'}}}},
+  {config:{name:'r2-adapter',compatibilityDate:date,compatibilityFlags:['nodejs_compat'],manifest:{mainModule:'adapter.js',modules:{'adapter.js':{type:'esm',contents:readFileSync(bundle,'utf8')}}}, env:{R2_ENDPOINT:{type:'text',value:endpoint},R2_BUCKET:{type:'text',value:bucket},R2_ACCESS_KEY_ID:{type:'text',value:live ? process.env.R2_ACCESS_KEY_ID : 'test-access'},R2_SECRET_ACCESS_KEY:{type:'text',value:live ? process.env.R2_SECRET_ACCESS_KEY : 'test-secret'}, ...(withP06 ? { R2_URL_TTL_SECONDS:{type:'text',value:'10'} } : {})}}},
 ]});
 let db;
 try {
@@ -75,9 +90,12 @@ try {
   const python=process.env.PYTHON || '/private/tmp/tenjin-p01-venv/bin/python';
   async function invoke(args) {
     return new Promise((resolve,reject)=>{
-      const childEnv={...process.env,MLFLOW_TRACKING_URI:url,MLFLOW_TRACKING_TOKEN:token,MLFLOW_HTTP_REQUEST_MAX_RETRIES:'0'};
+      const childEnv={PATH:process.env.PATH, MLFLOW_TRACKING_URI:url, MLFLOW_TRACKING_TOKEN:token,
+        MLFLOW_DISABLE_AGENT_HINT:'1', MLFLOW_HTTP_REQUEST_MAX_RETRIES:'0', TENJIN_DISABLE_REDIRECTS:'1',
+        ...(process.env.P03_LARGE === '1' ? { P03_LARGE:'1' } : {}),
+        ...(process.env.MLFLOW_MULTIPART_UPLOAD_CHUNK_SIZE ? { MLFLOW_MULTIPART_UPLOAD_CHUNK_SIZE:process.env.MLFLOW_MULTIPART_UPLOAD_CHUNK_SIZE } : {})};
       for (const name of ['CF_API_TOKEN','R2_ACCESS_KEY_ID','R2_SECRET_ACCESS_KEY']) delete childEnv[name];
-      const child=spawn(python,[root+'/tests/integration/sdk.py',...args],{env:childEnv,stdio:['ignore','pipe','inherit']});
+      const child=spawn(python,[root+'/tests/integration/sdk.py',...args],{env:childEnv,stdio:['ignore','pipe',live ? 'ignore' : 'inherit']});
       let stdout=''; child.stdout.on('data',chunk=>stdout+=chunk); child.on('error',reject); child.on('exit',code=>code===0?resolve(stdout):reject(new Error(`SDK exit ${code}`)));
     });
   }
@@ -96,8 +114,8 @@ try {
   assert.equal(createdUpload.status,200);
   const partial=await createdUpload.json();
   const controller=new AbortController(); controller.abort();
-  await assert.rejects(fetch(partial.credentials[0].url,{method:'PUT',body:'partial',signal:controller.signal}));
-  const partialPut=await fetch(partial.credentials[0].url,{method:'PUT',body:'retry'});
+  await assert.rejects(fetch(partial.credentials[0].url,{method:'PUT',body:'partial',signal:controller.signal,redirect:'error'}));
+  const partialPut=await fetch(partial.credentials[0].url,{method:'PUT',body:'retry',redirect:'error'});
   assert.equal(partialPut.status,200);
   assert.equal((await call('GET',`/api/2.0/mlflow-artifacts/presigned/${rootPath}/interrupted.bin`)).status,404);
   const core=await mf.getWorker('core');
@@ -133,6 +151,9 @@ try {
   assert.equal((await reconcile()).status,200,'replay returns the terminal outcome');
   assert.equal((await db.prepare('SELECT state FROM artifact_uploads WHERE upload_id=?').bind(original.upload_id).first()).state,'available');
   console.log('PASS lost completion reply, SDK abort and retry, guarded reconciliation and replay');
+  if (withP06) {
+    await exerciseRegistry({ db, python, token, url, created, storage: null, expiryCore: core, r2Endpoint: endpoint, bucket, validateUrl, live });
+  }
   console.log(`PASS stock MLflow SDK through workerd and ${live ? 'isolated R2' : 'local R2 S3 fixture'}`);
 } finally {
   try { if (db) {
