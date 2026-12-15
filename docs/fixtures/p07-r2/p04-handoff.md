@@ -8,7 +8,9 @@ A loopback control confirmed that a receiving server observed the partial body. 
 
 An independent verifier confirmed the complete empty object and multipart inventories, private bucket configuration, and all 13 journal intents reconciled. Following that review, all three scoped tokens were deleted and their records returned 404. The writer and reader S3 credentials and the inspector API credential each returned 401. OpenTofu destroyed the dedicated bucket, and authenticated Cloudflare readback returned 404 with code 10006. OpenTofu state was empty and the protected 1Password backup matched the local state. The temporary issuer was identified against the protected issuance record, deleted, and returned 401 on verification.
 
-**P04 disposition: pending.** Independent post-retirement verification and the named stage reviewer disposition remain outstanding. Preserve the protected journal and log under `/private/tmp/tenjin-r2-infrastructure/` without publishing identifiers or signed URLs. Update this disposition after the outstanding readback and review.
+The independent verifier repeated the post-retirement readback and confirmed bucket absence with HTTP 404 and code 10006, S3 HTTP 401 for both writer and reader, API HTTP 401 for the inspector and issuer, and empty local OpenTofu state.
+
+**P04 disposition: pending.** The independent stage reviewer disposition remains outstanding. Preserve the protected journal and log under `/private/tmp/tenjin-r2-infrastructure/` without publishing identifiers or signed URLs. Update this disposition after the stage review.
 
 This draft records the PoC handoff for T01 and T04. The test target is Tenjin
 main at `1cf9bc4d9b08c190b17663346051b969c3d3f692`, with the local
