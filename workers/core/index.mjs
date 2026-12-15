@@ -1,5 +1,5 @@
+import { trackingRoutes, handleTracking } from './tracking.mjs';
 import { artifactRequest } from './artifacts.mjs';
-
 const json = (status, error_code, message) => Response.json({ error_code, message }, { status });
 const encoder = new TextEncoder();
 
@@ -25,6 +25,9 @@ export default {
       catch { return json(503, 'TEMPORARILY_UNAVAILABLE', 'Artifact service unavailable'); }
     }
     const now = Math.floor(Date.now() / 1000);
+    if (trackingRoutes.has(`${request.method} ${url.pathname}`)) {
+      return handleTracking(request, env.DB, digest, now);
+    }
     let resource;
     let action;
     let payload;

@@ -1,0 +1,119 @@
+const prefix = '/api/2.0/mlflow/';
+export const trackingRoutes = new Set([
+  'POST experiments/create', 'POST runs/create', 'POST runs/log-parameter',
+  'POST runs/log-metric', 'POST runs/set-tag', 'GET runs/get', 'GET experiments/get-by-name',
+].map(route => route.replace(' ', ` ${prefix}`)));
+const error = (status, error_code, message) => Response.json({ error_code, message }, { status });
+const denied = () => error(403, 'PERMISSION_DENIED', 'Permission denied');
+const invalid = () => error(400, 'INVALID_PARAMETER_VALUE', 'Invalid request');
+const scope = `EXISTS (SELECT 1 FROM credentials c JOIN permissions p ON p.credential_id=c.id
+  WHERE c.digest=? AND c.revoked=0 AND c.expires_at>? AND p.experiment_id=? AND p.action=?)`;
+const runScope = `EXISTS (SELECT 1 FROM runs r JOIN permissions p ON p.experiment_id=r.experiment_id
+  JOIN credentials c ON c.id=p.credential_id WHERE r.run_id=? AND c.digest=? AND c.revoked=0
+  AND c.expires_at>? AND p.action=?)`;
+const goodId = id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id);
+const goodText = (value, max) => typeof value === 'string' && value.length > 0 && value.length <= max;
+
+async function runResponse(db, run, digest, now) {
+  const params = (await db.prepare(`SELECT key,value FROM run_params WHERE run_id=? AND ${runScope}`).bind(run.run_id,run.run_id,digest,now,'read').all()).results;
+  const tags = (await db.prepare(`SELECT key,value FROM run_tags WHERE run_id=? AND ${runScope}`).bind(run.run_id,run.run_id,digest,now,'read').all()).results;
+  const metrics = (await db.prepare(`SELECT key,value,timestamp,step FROM run_metrics m WHERE run_id=?
+    AND rowid=(SELECT rowid FROM run_metrics n WHERE n.run_id=m.run_id AND n.key=m.key
+    ORDER BY step DESC,timestamp DESC,value DESC,rowid DESC LIMIT 1) AND ${runScope}`).bind(run.run_id,run.run_id,digest,now,'read').all()).results;
+  return {info: {run_id:run.run_id, run_uuid:run.run_id, experiment_id:run.experiment_id,
+    user_id:run.user_id, status:'RUNNING', start_time:run.start_time, lifecycle_stage:'active', run_name:run.run_name,
+    artifact_uri:`mlflow-artifacts:/experiments/${run.experiment_id}/runs/${run.run_id}/artifacts`}, data:{params,tags,metrics}};
+}
+
+export async function handleTracking(request, db, digest, now) {
+  const url = new URL(request.url);
+  const path = url.pathname.slice(prefix.length);
+  let payload = {};
+  if (request.method === 'POST') {
+    try {
+      const reader = request.body?.getReader();
+      if (!reader) return invalid();
+      let total = 0, text = '';
+      const decoder = new TextDecoder();
+      while (true) {
+        const {value, done} = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > 65536) { await reader.cancel(); return invalid(); }
+        text += decoder.decode(value, {stream:true});
+      }
+      payload = JSON.parse(text + decoder.decode());
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return invalid();
+    } catch { return invalid(); }
+  }
+  try {
+    if (path === 'experiments/get-by-name') {
+      const name = url.searchParams.get('experiment_name');
+      if (!goodText(name,256)) return invalid();
+      const experiment = await db.prepare(`SELECT e.experiment_id,e.name FROM experiments e
+        JOIN permissions p ON p.experiment_id=e.experiment_id JOIN credentials c ON c.id=p.credential_id
+        WHERE e.name=? AND c.digest=? AND c.revoked=0 AND c.expires_at>? AND p.action='read'`)
+        .bind(name,digest,now).first();
+      if (!experiment) return error(404,'RESOURCE_DOES_NOT_EXIST','Experiment not found');
+      return Response.json({experiment:{...experiment,lifecycle_stage:'active',artifact_location:`mlflow-artifacts:/experiments/${experiment.experiment_id}`}});
+    }
+    if (path === 'experiments/create') {
+      if (!goodText(payload.name, 256) || payload.artifact_location || payload.tags?.length) return invalid();
+      const id = crypto.randomUUID().replaceAll('-', '');
+      const result = await db.prepare(`INSERT INTO experiment_creation SELECT ?,?,c.id FROM credentials c
+        JOIN experiment_creators p ON p.credential_id=c.id WHERE c.digest=? AND c.revoked=0 AND c.expires_at>?`)
+        .bind(id,payload.name,digest,now).run();
+      return result.meta.changes ? Response.json({experiment_id:id}) : denied();
+    }
+    if (path === 'runs/create') {
+      if (!goodId(payload.experiment_id) || (payload.run_name && !goodText(payload.run_name, 250))) return invalid();
+      const tags = payload.tags ?? [];
+      if (!Array.isArray(tags) || tags.length > 100 || tags.some(tag => !tag || typeof tag !== 'object' || !goodText(tag.key,250) || typeof tag.value !== 'string' || tag.value.length > 6000) || new Set(tags.map(tag => tag.key)).size !== tags.length) return invalid();
+      const id = crypto.randomUUID().replaceAll('-', '');
+      const name = payload.run_name || id;
+      const user = typeof payload.user_id === 'string' ? payload.user_id : '';
+      const start = Number(payload.start_time ?? Date.now());
+      if (!Number.isSafeInteger(start)) return invalid();
+      const statement = db.prepare(`INSERT INTO runs SELECT ?,?,?,?,? WHERE ${scope}
+        AND EXISTS (SELECT 1 FROM experiments WHERE experiment_id=?)`)
+        .bind(id,payload.experiment_id,user,start,name,digest,now,payload.experiment_id,'write',payload.experiment_id);
+      const statements = [statement, ...tags.map(tag => db.prepare(`INSERT INTO run_tags SELECT ?,?,? WHERE ${runScope}`).bind(id,tag.key,tag.value,id,digest,now,'write'))];
+      const [result] = await db.batch(statements);
+      if (!result.meta.changes) return denied();
+      return Response.json({run:await runResponse(db,{run_id:id,experiment_id:payload.experiment_id,user_id:user,start_time:start,run_name:name},digest,now)});
+    }
+    const id = request.method === 'GET' ? url.searchParams.get('run_id') : payload.run_id;
+    if (!goodId(id)) return invalid();
+    const action = request.method === 'GET' ? 'read' : 'write';
+    const run = await db.prepare(`SELECT * FROM runs WHERE run_id=? AND ${runScope}`).bind(id,id,digest,now,action).first();
+    if (!run) {
+      const exists = await db.prepare('SELECT 1 AS found FROM runs WHERE run_id=?').bind(id).first();
+      return exists ? denied() : error(404,'RESOURCE_DOES_NOT_EXIST','Run not found');
+    }
+    if (request.method === 'GET') return Response.json({run:await runResponse(db,run,digest,now)});
+    if (!goodText(payload.key,250)) return invalid();
+    if (path === 'runs/log-metric') {
+      const value = Number(payload.value), timestamp = Number(payload.timestamp), step = Number(payload.step ?? 0);
+      if (!Number.isFinite(value) || !Number.isSafeInteger(timestamp) || !Number.isSafeInteger(step)) return invalid();
+      const result = await db.prepare(`INSERT INTO run_metrics SELECT ?,?,?,?,? WHERE ${runScope}`)
+        .bind(id,payload.key,value,timestamp,step,id,digest,now,action).run();
+      return result.meta.changes ? Response.json({}) : denied();
+    }
+    if (typeof payload.value !== 'string' || payload.value.length > 6000) return invalid();
+    const table = path === 'runs/log-parameter' ? 'run_params' : 'run_tags';
+    const conflict = path === 'runs/log-parameter' ? 'DO NOTHING' : 'DO UPDATE SET value=excluded.value';
+    const result = await db.prepare(`INSERT INTO ${table} SELECT ?,?,? WHERE ${runScope}
+      ON CONFLICT(run_id,key) ${conflict}`).bind(id,payload.key,payload.value,id,digest,now,action).run();
+    if (!result.meta.changes && table === 'run_params') {
+      const current = await db.prepare(`SELECT value FROM run_params WHERE run_id=? AND key=? AND ${runScope}`)
+        .bind(id,payload.key,id,digest,now,action).first();
+      if (!current) return denied();
+      if (current.value !== payload.value) return invalid();
+      return Response.json({});
+    }
+    return result.meta.changes ? Response.json({}) : denied();
+  } catch (e) {
+    if (path === 'experiments/create' && (String(e).includes('UNIQUE constraint failed') || String(e).includes('experiment name exists'))) return error(400,'RESOURCE_ALREADY_EXISTS','Experiment already exists');
+    return error(503,'TEMPORARILY_UNAVAILABLE','Core unavailable');
+  }
+}
