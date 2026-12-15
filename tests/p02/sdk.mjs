@@ -42,6 +42,7 @@ try {
   sqlite.prepare('INSERT INTO credentials VALUES (?, ?, 0, ?)').run('foreign',foreignDigest,Math.floor(Date.now()/1000)+300);
   const call = (credential, method, path, body) => gateway.fetch(new Request(`http://localhost/api/2.0/mlflow/${path}`, { method, headers:{authorization:`Bearer ${credential}`}, ...(body ? {body:JSON.stringify(body)} : {}) }), {CORE});
   assert.equal((await call(foreign,'GET',`runs/get?run_id=${run.run_id}`)).status,403);
+  assert.equal((await call(foreign,'GET','experiments/get-by-name?experiment_name=p02-test')).status,404);
   assert.equal((await call(foreign,'POST','runs/set-tag',{run_id:run.run_id,key:'foreign',value:'x'})).status,403);
   assert.equal(sqlite.prepare("SELECT count(*) AS count FROM run_tags WHERE key='foreign'").get().count,0);
   sqlite.prepare("UPDATE credentials SET revoked=1 WHERE id='fixture'").run();

@@ -1,7 +1,7 @@
 const prefix = '/api/2.0/mlflow/';
 export const trackingRoutes = new Set([
   'POST experiments/create', 'POST runs/create', 'POST runs/log-parameter',
-  'POST runs/log-metric', 'POST runs/set-tag', 'GET runs/get',
+  'POST runs/log-metric', 'POST runs/set-tag', 'GET runs/get', 'GET experiments/get-by-name',
 ].map(route => route.replace(' ', ` ${prefix}`)));
 const error = (status, error_code, message) => Response.json({ error_code, message }, { status });
 const denied = () => error(403, 'PERMISSION_DENIED', 'Permission denied');
@@ -47,6 +47,16 @@ export async function handleTracking(request, db, digest, now) {
     } catch { return invalid(); }
   }
   try {
+    if (path === 'experiments/get-by-name') {
+      const name = url.searchParams.get('experiment_name');
+      if (!goodText(name,256)) return invalid();
+      const experiment = await db.prepare(`SELECT e.experiment_id,e.name FROM experiments e
+        JOIN permissions p ON p.experiment_id=e.experiment_id JOIN credentials c ON c.id=p.credential_id
+        WHERE e.name=? AND c.digest=? AND c.revoked=0 AND c.expires_at>? AND p.action='read'`)
+        .bind(name,digest,now).first();
+      if (!experiment) return error(404,'RESOURCE_DOES_NOT_EXIST','Experiment not found');
+      return Response.json({experiment:{...experiment,lifecycle_stage:'active',artifact_location:`mlflow-artifacts:/experiments/${experiment.experiment_id}`}});
+    }
     if (path === 'experiments/create') {
       if (!goodText(payload.name, 256) || payload.artifact_location || payload.tags?.length) return invalid();
       const id = crypto.randomUUID().replaceAll('-', '');

@@ -4,6 +4,7 @@ const routes = new Map([
   ['POST /api/2.0/mlflow/experiments/set-experiment-tag', 'write'],
   ...['experiments/create', 'runs/create', 'runs/log-parameter', 'runs/log-metric', 'runs/set-tag'].map(path => [`POST /api/2.0/mlflow/${path}`, 'tracking']),
   ['GET /api/2.0/mlflow/runs/get', 'tracking'],
+  ['GET /api/2.0/mlflow/experiments/get-by-name', 'tracking'],
 ]);
 
 export default {
