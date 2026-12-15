@@ -94,7 +94,8 @@ try {
       const childEnv={PATH:process.env.PATH, MLFLOW_TRACKING_URI:url, MLFLOW_TRACKING_TOKEN:token,
         MLFLOW_DISABLE_AGENT_HINT:'1', MLFLOW_HTTP_REQUEST_MAX_RETRIES:'0', TENJIN_DISABLE_REDIRECTS:'1',
         ...(process.env.P03_LARGE === '1' ? { P03_LARGE:'1' } : {}),
-        ...(process.env.MLFLOW_MULTIPART_UPLOAD_CHUNK_SIZE ? { MLFLOW_MULTIPART_UPLOAD_CHUNK_SIZE:process.env.MLFLOW_MULTIPART_UPLOAD_CHUNK_SIZE } : {})};
+        ...(process.env.MLFLOW_MULTIPART_UPLOAD_CHUNK_SIZE ? { MLFLOW_MULTIPART_UPLOAD_CHUNK_SIZE:process.env.MLFLOW_MULTIPART_UPLOAD_CHUNK_SIZE } : {}),
+        ...(args[0] === 'interruption' ? { MLFLOW_MULTIPART_UPLOAD_CHUNK_SIZE:'8388608' } : {})};
       for (const name of ['CF_API_TOKEN','R2_ACCESS_KEY_ID','R2_SECRET_ACCESS_KEY']) delete childEnv[name];
       const child=spawn(python,[root+'/tests/integration/sdk.py',...args],{env:childEnv,stdio:['ignore','pipe',live ? 'ignore' : 'inherit']});
       let stdout=''; child.stdout.on('data',chunk=>stdout+=chunk); child.on('error',reject); child.on('exit',code=>code===0?resolve(stdout):reject(new Error(`SDK exit ${code}`)));
@@ -165,6 +166,19 @@ try {
   assert.equal((await call('POST',multipart+'abort/'+rootPath,{path:partialPath,upload_id:partial.upload_id})).status,200);
   assert.equal((await db.prepare('SELECT state FROM artifact_uploads WHERE upload_id=?').bind(partial.upload_id).first()).state,'aborted');
   console.log('PASS cancelled part request, retry, hidden partial, expiry abort and replay');
+  if (process.env.TENJIN_P03_SDK_INTERRUPTION === '1') {
+    process.stdout.write(await invoke(['interruption',created.run,created.experiment]));
+    const rows=(await db.prepare("SELECT upload_id, provider_upload_id, state FROM artifact_uploads WHERE path='sdk-interruption/interrupted-sdk.bin' ORDER BY rowid").all()).results;
+    assert.equal(rows.length,2);
+    assert.equal(rows[0].state,'aborted');
+    assert.equal(rows[1].state,'available');
+    assert.notEqual(rows[0].upload_id,rows[1].upload_id);
+    assert.notEqual(rows[0].provider_upload_id,rows[1].provider_upload_id);
+    const reconcileAborted=() => core.fetch(new Request(`http://core.internal/internal/artifacts/reconcile/${rows[0].upload_id}`,{method:'POST',headers:{authorization:`Bearer ${token}`}}));
+    assert.deepEqual(await (await reconcileAborted()).json(),{state:'aborted'});
+    assert.deepEqual(await (await reconcileAborted()).json(),{state:'aborted'});
+    console.log('PASS SDK interruption, distinct retry, original abort reconciliation and replay');
+  }
   loseComplete = true;
   process.stdout.write(await invoke(['recovery',created.run,created.experiment]));
   assert.equal(loseComplete, false, 'completion fault must fire after R2 succeeds');
