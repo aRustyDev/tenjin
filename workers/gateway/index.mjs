@@ -1,5 +1,9 @@
 // P05 supports only the explicitly listed scoped SDK operations.
 const routes = new Map([
+  ...['registered-models/create', 'model-versions/create', 'registered-models/alias']
+    .map(path => [`POST /api/2.0/mlflow/${path}`, 'registry']),
+  ...['registered-models/get', 'model-versions/get', 'model-versions/get-download-uri', 'registered-models/alias']
+    .map(path => [`GET /api/2.0/mlflow/${path}`, 'registry']),
   ['GET /api/2.0/mlflow/experiments/get', 'read'],
   ['POST /api/2.0/mlflow/experiments/set-experiment-tag', 'write'],
   ...['experiments/create', 'runs/create', 'runs/log-parameter', 'runs/log-metric', 'runs/set-tag'].map(path => [`POST /api/2.0/mlflow/${path}`, 'tracking']),

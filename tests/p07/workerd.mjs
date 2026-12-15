@@ -21,6 +21,7 @@ const mf = new Miniflare({ workers: [
   { config: { name: 'core', compatibilityDate: date, manifest: { mainModule: 'workers/core/index.mjs', modules: {
     'workers/core/index.mjs': file('workers/core/index.mjs'), 'workers/core/artifacts.mjs': file('workers/core/artifacts.mjs'),
     'workers/core/tracking.mjs': file('workers/core/tracking.mjs'),
+    'workers/core/registry.mjs': file('workers/core/registry.mjs'),
     'workers/artifacts/grant.mjs': file('workers/artifacts/grant.mjs'),
   } }, env: { DB: { type: 'd1', id: 'p07-db' }, TRANSFER: { type: 'worker', worker: 'transfer' },
     GRANT_SIGNING_KEY: { type: 'text', value: privateKey }, GRANT_KEY_ID: { type: 'text', value: 'test-key' } } } },
