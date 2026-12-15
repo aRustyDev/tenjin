@@ -1,5 +1,13 @@
 # P04 evidence handoff
 
+## 2026-12-15 joined SDK interruption rerun
+
+P03 was repeated on local candidate `5b7ae2b030cb0e62214ca868810aee4603ca9c6f`, based on main `0a09be63dd0e71c0d09aeec666ea6184aae07a20`, with stock MLflow 3.18.0, local Gateway, Core, Transfer and D1, and the dedicated isolated R2 bucket. Hosted webhooks remained off. After one part completed, the test-only transport wrapper yielded one MiB of the second part's declared eight MiB body and raised a connection error. The SDK reported failure and aborted the original reservation. Its artifact remained hidden. A subsequent stock SDK upload used a distinct reservation and provider receipt, then downloaded with a matching SHA-256 digest. Explicit reconciliation and replay returned the original aborted terminal outcome. The separate lost-completion case exercised fenced reconciliation to available.
+
+A loopback control confirmed that a receiving server observed the partial body. The R2 service does not expose an independent receipt for the partial bytes. Empty and 128 MiB round trips, P06 version and alias loading, URL renewal, pinned digest checks, scope denials and expiry handling also passed. The fixture reconciled 13 creation intents into ten deleted objects and three aborted uploads. Its post-run preflight passed complete empty object and multipart inventories, privacy, lifecycle, locks, notification and writer-scope checks.
+
+**P04 disposition: pending.** The read-only independent review, token retirement and bucket destruction for this rerun remain outstanding. Preserve the protected journal and log under `/private/tmp/tenjin-r2-infrastructure/` without publishing identifiers or signed URLs. Update this disposition only after teardown readback and named independent review.
+
 This draft records the PoC handoff for T01 and T04. The test target is Tenjin
 main at `1cf9bc4d9b08c190b17663346051b969c3d3f692`, with the local
 mid-transfer witness changes in this branch. The SDK oracle is
