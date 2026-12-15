@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "kind": "evaluation",
+  "application_id": "app-tenjin",
+  "environment": "local",
+  "inputs": ["https://github.com/aRustyDev/tenjin/blob/17746588199ab5b549dea6e092d9d805c97c54e1/.agents/plans/tenjin/phase/01-prototype/tasks.md#task-t05"],
+  "artifacts": ["index.md"]
+}
