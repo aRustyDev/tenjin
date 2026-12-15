@@ -8,7 +8,7 @@ const root = fileURLToPath(new URL('../..', import.meta.url));
 const file = path => ({type:'esm',contents:readFileSync(root+'/'+path,'utf8')});
 const mf = new Miniflare({workers:[
   {config:{name:'gateway',compatibilityDate:'2026-12-06',manifest:{mainModule:'workers/gateway/index.mjs',modules:{'workers/gateway/index.mjs':file('workers/gateway/index.mjs')}},env:{CORE:{type:'worker',worker:'fault'}}}},
-  {config:{name:'fault',compatibilityDate:'2026-12-06',manifest:{mainModule:'fault.mjs',modules:{'fault.mjs':{type:'esm',contents:`export default {async fetch(request,env) { const copy=request.clone(); const data=request.method==='POST' ? await copy.json().catch(()=>({})) : {}; if (data.name==='lost-response') await env.DB.prepare('UPDATE fault_counter SET count=count+1').run(); const result=await env.CORE.fetch(request); if (data.name==='lost-response') throw Error('response lost after commit'); return result; }}`}}},env:{CORE:{type:'worker',worker:'core'},DB:{type:'d1',id:'t02'}}}},
+  {config:{name:'fault',compatibilityDate:'2026-12-06',manifest:{mainModule:'fault.mjs',modules:{'fault.mjs':{type:'esm',contents:`export default {async fetch(request,env) { const copy=request.clone(); const data=request.method==='POST' ? await copy.json().catch(()=>({})) : {}; if (data.name==='lost-response' || data.source==='runs:/run/lost') await env.DB.prepare('UPDATE fault_counter SET count=count+1').run(); const result=await env.CORE.fetch(request); if (data.name==='lost-response' || data.source==='runs:/run/lost') throw Error('response lost after commit'); return result; }}`}}},env:{CORE:{type:'worker',worker:'core'},DB:{type:'d1',id:'t02'}}}},
   {config:{name:'core',compatibilityDate:'2026-12-06',manifest:{mainModule:'workers/core/index.mjs',modules:Object.fromEntries(['workers/core/index.mjs','workers/core/tracking.mjs','workers/core/registry.mjs','workers/core/artifacts.mjs','workers/artifacts/grant.mjs'].map(p=>[p,file(p)]))},env:{DB:{type:'d1',id:'t02'}}}},
 ]});
 try {
@@ -88,12 +88,18 @@ try {
   assert.equal((await call('runs/log-parameter',param)).status,200);
   assert.equal((await call('runs/log-parameter',param)).status,200);
   assert.equal((await call('runs/log-parameter',{...param,value:'b'})).status,400);
+  await db.prepare("INSERT INTO artifact_uploads(upload_id,experiment_id,run_id,path,object_key,num_parts,state) VALUES ('lost','ex','run','lost/file','lost-key',1,'available')").run();
+  const lostVersion=spawn(process.env.PYTHON || '/private/tmp/tenjin-p01-venv/bin/python',[root+'/tests/t02/lost_create.py'],{stdio:'inherit',env:{PATH:process.env.PATH,TENJIN_URL:url,TENJIN_CASE:'version',MLFLOW_TRACKING_TOKEN:token,MLFLOW_DISABLE_AGENT_HINT:'1'}});
+  assert.equal(await new Promise((resolve,reject)=>{lostVersion.on('error',reject);lostVersion.on('exit',resolve)}),0);
+  assert.equal((await db.prepare('SELECT count FROM fault_counter').first()).count,2);
+  assert.equal((await db.prepare("SELECT count(*) AS n FROM model_versions WHERE source='runs:/run/lost'").first()).n,1);
+  assert.equal((await db.prepare("SELECT count(*) AS n FROM registry_events WHERE event_type='model_version.created' AND json_extract(payload,'$.source')='runs:/run/lost'").first()).n,1);
   await db.prepare("UPDATE credentials SET expires_at=unixepoch()-1 WHERE id='fixture'").run();
   assert.equal((await create()).status,403);
   assert.equal((await call('runs/log-metric',metric)).status,403);
   await db.prepare("UPDATE credentials SET expires_at=unixepoch()+300,revoked=1 WHERE id='fixture'").run();
   assert.equal((await create()).status,403);
   assert.equal((await call('runs/log-metric',metric)).status,403);
-  assert.deepEqual(await Promise.all(['model_versions','model_version_files','webhook_deliveries'].map(count)),[4,4,7]);
+  assert.deepEqual(await Promise.all(['model_versions','model_version_files','webhook_deliveries'].map(count)),[5,5,8]);
   console.log('PASS local D1 atomic registry, FTS and delivery rollback, concurrency, aliases, retry and revocation');
 } finally {await mf.dispose();}
