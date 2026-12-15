@@ -1,0 +1,32 @@
+name: T01 lineage
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/t01-lineage.yml'
+      - 'scripts/p01/requirements.lock'
+      - 'scripts/t01/lineage_relations.py'
+      - 'docs/fixtures/t01/lineage-relations.json'
+
+permissions:
+  contents: read
+
+jobs:
+  snapshot:
+    name: Reproduce local MLflow lineage snapshot
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      MLFLOW_ENABLE_TELEMETRY: 'false'
+      NO_PROXY: '127.0.0.1'
+      TENJIN_R2_LIVE: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the P01 lock in a disposable environment
+        run: |
+          python3.12 -m venv "$RUNNER_TEMP/t01"
+          "$RUNNER_TEMP/t01/bin/python" -m pip install --require-hashes -r scripts/p01/requirements.lock
+      - name: Compare the upstream wire cases and lineage against the snapshot
+        run: '"$RUNNER_TEMP/t01/bin/python" -B scripts/t01/lineage_relations.py'
