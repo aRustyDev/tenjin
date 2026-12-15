@@ -1,5 +1,9 @@
 import { signGrant } from '../artifacts/grant.mjs';
 
+// PoC lifetime is measured from provider admission, independently of signed
+// URL validity and the much shorter completion/abort claim lease.
+const uploadLifetimeSeconds = 3600;
+
 const error = (status, code, message) => Response.json({ error_code: code, message }, { status });
 const denied = () => error(403, 'PERMISSION_DENIED', 'Permission denied');
 const unavailable = () => error(503, 'TEMPORARILY_UNAVAILABLE', 'Artifact service unavailable');
@@ -120,8 +124,10 @@ export async function artifactRequest(request, env, digest) {
     if (!initialized.ok) return unavailable();
     const created = await initialized.json();
     if (typeof created.providerUploadId !== 'string' || !created.providerUploadId) return unavailable();
-    const marked = await env.DB.prepare(`UPDATE artifact_uploads SET state = 'uploading', provider_upload_id = ? WHERE upload_id = ? AND state = 'reserved' AND ${permission}`)
-      .bind(created.providerUploadId, uploadId, digest, Math.floor(Date.now() / 1000), target.experiment, 'upload').run();
+    const admitted = Math.floor(Date.now() / 1000);
+    const marked = await env.DB.prepare(`UPDATE artifact_uploads SET state = 'uploading', provider_upload_id = ?, upload_expires_at = ?
+      WHERE upload_id = ? AND state = 'reserved' AND ${permission}`)
+      .bind(created.providerUploadId, admitted + uploadLifetimeSeconds, uploadId, digest, admitted, target.experiment, 'upload').run();
     if (!marked.meta.changes) return denied();
     const issued = await invoke(env, identity, 'issue', resource, { uploadId, providerUploadId: created.providerUploadId, key, numParts: input.num_parts });
     if (!issued.ok) return unavailable();
@@ -150,22 +156,64 @@ export async function artifactRequest(request, env, digest) {
     parts = input.parts.map(({ part_number, etag }) => ({ part_number, etag }));
     if (row.state === 'available') return row.parts === JSON.stringify(parts) ? Response.json({}) : error(409, 'INVALID_STATE', 'Conflicting completion');
   }
+  return finishUpload(env, identity, row, action, parts);
+}
+
+// A stale scan must still win the same conditional claim as an SDK abort.
+const eligible = `upload_expires_at <= ? AND provider_upload_id <> ''
+  AND parts IS NULL AND claim_expires_at IS NULL`;
+
+async function finishUpload(env, identity, row, action, parts, expiry = false) {
   const state = action === 'complete' ? 'completing' : 'aborting';
-  const acquired = await env.DB.prepare(`UPDATE artifact_uploads SET state = ?, parts = ?, claim_fence = claim_fence + 1, claim_expires_at = ? WHERE upload_id = ? AND state = 'uploading' AND ${permission}`)
-    .bind(state, parts ? JSON.stringify(parts) : null, Math.floor(Date.now() / 1000) + 30, row.upload_id, digest, Math.floor(Date.now() / 1000), target.experiment, 'upload').run();
+  const now = Math.floor(Date.now() / 1000);
+  const acquired = await env.DB.prepare(`UPDATE artifact_uploads SET state = ?, parts = ?, claim_fence = claim_fence + 1, claim_expires_at = ?
+    WHERE upload_id = ? AND state = 'uploading' AND claim_fence = ? AND provider_upload_id = ? AND object_key = ?
+      AND experiment_id = ? AND run_id = ? AND ${permission} ${expiry ? 'AND ' + eligible : ''}`)
+    .bind(state, parts ? JSON.stringify(parts) : null, now + 30, row.upload_id, row.claim_fence, row.provider_upload_id, row.object_key,
+      identity.experiment, identity.run, identity.digest, now, identity.experiment, 'upload', ...(expiry ? [now] : [])).run();
   if (!acquired.meta.changes) return error(409, 'INVALID_STATE', 'Upload is not available');
+  const resource = `${identity.experiment}/${identity.run}/${row.path}`;
   const response = await invoke(env, identity, action, resource, { uploadId: row.upload_id, providerUploadId: row.provider_upload_id, key: row.object_key, ...(parts ? { parts } : {}) });
   if (!response.ok) return unavailable();
   const result = await response.json();
+  if (action === 'abort' && (response.status !== 200 || !result || typeof result !== 'object' ||
+      Array.isArray(result) || Object.keys(result).length !== 0)) return unavailable();
   if (action === 'complete') {
     const verification = await invoke(env, identity, 'inspect', resource, { uploadId: row.upload_id, providerUploadId: row.provider_upload_id, key: row.object_key });
     if (!verification.ok) return unavailable();
     const observed = await verification.json();
     if (observed.state !== 'complete' || observed.writeId !== row.upload_id || !Number.isSafeInteger(observed.size) || observed.size < 0 || observed.size !== result.size) return unavailable();
   }
-  const changed = await env.DB.prepare(`UPDATE artifact_uploads SET state = ?, size = ?, claim_expires_at = NULL WHERE upload_id = ? AND state = ? AND claim_fence = ? AND claim_expires_at > ? AND ${permission}`)
-    .bind(action === 'complete' ? 'available' : 'aborted', result.size ?? null, row.upload_id, state, row.claim_fence + 1, Math.floor(Date.now() / 1000), digest, Math.floor(Date.now() / 1000), target.experiment, 'upload').run();
+  const settled = Math.floor(Date.now() / 1000);
+  const changed = await env.DB.prepare(`UPDATE artifact_uploads SET state = ?, size = ?, claim_expires_at = NULL
+    WHERE upload_id = ? AND state = ? AND claim_fence = ? AND claim_expires_at > ?
+      AND provider_upload_id = ? AND object_key = ? AND experiment_id = ? AND run_id = ? AND ${permission}`)
+    .bind(action === 'complete' ? 'available' : 'aborted', result.size ?? null, row.upload_id, state, row.claim_fence + 1, settled,
+      row.provider_upload_id, row.object_key, identity.experiment, identity.run, identity.digest, settled, identity.experiment, 'upload').run();
   return changed.meta.changes ? Response.json({}) : unavailable();
+}
+
+// Private, explicitly invoked PoC maintenance. Neither time nor upload identity
+// comes from the request. Only a positive storage response settles an abort.
+export async function expireUploads(env, digest, experiment) {
+  const now = Math.floor(Date.now() / 1000);
+  const credential = await env.DB.prepare(`SELECT c.id FROM credentials c JOIN permissions p ON p.credential_id = c.id
+    WHERE c.digest = ? AND c.revoked = 0 AND c.expires_at > ? AND p.experiment_id = ? AND p.action = 'upload'`)
+    .bind(digest, now, experiment).first();
+  if (!credential) return denied();
+  if (!env.TRANSFER || !env.GRANT_SIGNING_KEY) return unavailable();
+  const rows = await env.DB.prepare(`SELECT * FROM artifact_uploads
+    WHERE experiment_id = ? AND state = 'uploading' AND ${eligible}
+      AND EXISTS (SELECT 1 FROM runs r WHERE r.run_id = artifact_uploads.run_id AND r.experiment_id = artifact_uploads.experiment_id)
+    ORDER BY upload_expires_at, upload_id LIMIT 8`).bind(experiment, now).all();
+  let aborted = 0;
+  for (const row of rows.results) {
+    const identity = { id: credential.id, digest, experiment, run: row.run_id, role: 'upload' };
+    const response = await finishUpload(env, identity, row, 'abort', null, true);
+    if (response.ok) aborted++;
+    else if (response.status !== 409) return unavailable();
+  }
+  return Response.json({ selected: rows.results.length, aborted });
 }
 
 // Explicit private operator entry point; caller supplies a verified upload identity.
