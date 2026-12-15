@@ -24,6 +24,12 @@ The harness creates a disposable database from `schema.sql`, `artifacts.sql`, `t
 
 When the Core upload-expiry migration and private sweep are present, replace `--p06` with `--p06-with-expiry`. This combined test starts a third upload to the same weights path and leaves it incomplete. It backdates all three deadlines in disposable D1, verifies both registered versions, runs the sweep twice and verifies both versions again. Exactly the incomplete replacement must be aborted. Replay must select zero uploads. The terminal receipt remains until fixture disposal.
 
+## R2-backed witness
+
+The joined [R2 harness](../p07-r2/README.md) accepts `--p06`. Set `TENJIN_R2_LIVE=0` to run it with local R2 simulation. Use the same Python, Miniflare and adapter bundle inputs as the joined harness. The P06 option uses a ten-second signed URL lifetime and waits for real expiry, then verifies renewal against the original version. It also exercises the abandoned replacement sweep and scope revocation. Each returned signed URL must match the configured endpoint, bucket and generation path before it reaches the SDK. The local tracking and registry endpoints remain on loopback. The fixture disables Requests redirects for SDK operations, and explicit fetches reject redirects. This is a test transport policy and does not modify the SDK installation.
+
+Live R2 use is separately gated by the existing preflight and requires the protected journal and an isolated bucket. The harness records each new upload intent and uses the same identity-checked deletion and inventory process for P06 uploads. Failed and uncertain operations are retained for reconciliation. The simulator cannot independently enumerate multipart uploads. Never publish the journal, credentials or signed URLs. Hosted webhooks are not configured by this fixture.
+
 ## Boundaries and cleanup
 
 Core supports model create/get, version create/get, get-download-uri and alias set/get. Each version records the latest available upload ID for each relative path in a single D1 statement. Authorization is checked against the named model and source experiment. Lists and downloads use the numeric version root and pinned IDs. The source must be a managed run directory with unambiguous ASCII paths. Tags, arbitrary external URIs, deletion, search and hosted operation are outside this fixture.

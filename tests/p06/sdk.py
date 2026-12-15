@@ -4,19 +4,34 @@ import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
-from urllib.parse import urlparse
+from urllib.parse import urlparse, quote
 
 import mlflow
 import mlflow.pyfunc
 import requests
 from mlflow import MlflowClient
 from mlflow.store.artifact.models_artifact_repo import ModelsArtifactRepository
+from no_redirect import install as install_no_redirect
 
 assert mlflow.__version__ == "3.18.0"
 for variable in ("MLFLOW_TRACKING_URI", "MLFLOW_REGISTRY_URI"):
     if urlparse(os.environ[variable]).hostname not in ("127.0.0.1", "localhost", "::1"):
         raise ValueError("P06 requires local tracking and registry endpoints")
 client = MlflowClient()
+storage_base = os.environ.get('P06_STORAGE_BASE')
+bucket = os.environ.get('P06_BUCKET')
+if storage_base:
+    install_no_redirect()
+
+
+def check_signed(url):
+    parsed = urlparse(url)
+    if storage_base:
+        base = urlparse(storage_base)
+        assert parsed.scheme == base.scheme and parsed.netloc == base.netloc
+        assert parsed.path.startswith(base.path.rstrip('/') + '/' + quote(bucket, safe='') + '/generations/')
+    else:
+        assert parsed.hostname == '127.0.0.1'
 name, run_id = sys.argv[1:]
 run = client.get_run(run_id)
 alias = f"models:/{name}@champion"
@@ -46,7 +61,7 @@ def load(uri, factor):
 
 def issue(repo):
     request = repo.repo._get_presigned_download_url("data/weights.txt")
-    assert urlparse(request.url).hostname == "127.0.0.1"
+    check_signed(request.url)
     return requests.get(request.url, headers=request.headers, timeout=5, allow_redirects=False)
 
 
@@ -72,7 +87,7 @@ with TemporaryDirectory() as directory:
     with TemporaryDirectory() as destination:
         assert Path(active.download_artifacts("MLmodel", destination)).read_bytes() == manifest
     signed = active.repo._get_presigned_download_url("data/weights.txt")
-    assert urlparse(signed.url).hostname == "127.0.0.1"
+    check_signed(signed.url)
 
     for path in ("data/weights.txt", "data/extra.txt"):
         (source / path).write_bytes(replacement[path])

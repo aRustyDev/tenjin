@@ -7,22 +7,27 @@ import { fileURLToPath } from 'node:url';
 const name = 'tenjin-p06';
 const schema = readFileSync(new URL('../../workers/core/registry.sql', import.meta.url), 'utf8');
 
-async function modelLoads({ python, url, token, created, storage }) {
+async function modelLoads({ python, url, token, created, storage, r2Endpoint, bucket, live }) {
   const child = spawn(python, [fileURLToPath(new URL('sdk.py', import.meta.url)), name, created.run], {
     env: {
       PATH: process.env.PATH, MLFLOW_TRACKING_URI: url, MLFLOW_REGISTRY_URI: url,
       MLFLOW_TRACKING_TOKEN: token, MLFLOW_DISABLE_AGENT_HINT: '1',
       MLFLOW_ENABLE_ARTIFACTS_PROGRESS_BAR: 'false', MLFLOW_HTTP_REQUEST_MAX_RETRIES: '0',
+      ...(r2Endpoint ? { P06_STORAGE_BASE: r2Endpoint, P06_BUCKET: bucket } : {}),
     },
-    stdio: ['pipe', 'pipe', 'inherit'], timeout: 90000,
+    stdio: ['pipe', 'pipe', live ? 'ignore' : 'inherit'], timeout: 180000,
   });
   let expired = false;
   const lines = createInterface({ input: child.stdout });
   lines.on('line', line => {
     if (line === 'expire') {
-      storage.advance(61000);
-      expired = true;
-      child.stdin.end('expired\n');
+      if (storage) {
+        storage.advance(61000);
+        expired = true;
+        child.stdin.end('expired\n');
+      } else {
+        setTimeout(() => { expired = true; child.stdin.end('expired\n'); }, 11500);
+      }
     } else if (line.startsWith('PASS ')) console.log(line);
   });
   await new Promise((resolve, reject) => {
@@ -33,14 +38,15 @@ async function modelLoads({ python, url, token, created, storage }) {
 }
 
 // Combined proof only. P06 can run independently of the expiry migration.
-async function expireReplacement({ db, token, created, expiryCore }, call) {
+async function expireReplacement({ db, token, created, expiryCore, validateUrl }, call) {
   const base = `experiments/${created.experiment}/runs/${created.run}/artifacts/model/data`;
   const response = await call('mlflow-artifacts/mpu/create/' + base, { path: 'weights.txt', num_parts: 1 });
   assert.equal(response.status, 200);
   const receipt = await response.json();
   const part = receipt.credentials[0];
-  assert.equal(new URL(part.url).hostname, '127.0.0.1');
-  assert.equal((await fetch(part.url, { method: 'PUT', body: 'abandoned', headers: part.headers })).status, 200);
+  if (validateUrl) validateUrl(part.url);
+  else assert.equal(new URL(part.url).hostname, '127.0.0.1');
+  assert.equal((await fetch(part.url, { method: 'PUT', body: 'abandoned', headers: part.headers, redirect: 'error' })).status, 200);
   const changed = await db.prepare(`UPDATE artifact_uploads SET upload_expires_at=0
     WHERE run_id=? AND path='model/data/weights.txt'`).bind(created.run).run();
   assert.equal(changed.meta.changes, 3);
@@ -49,8 +55,9 @@ async function expireReplacement({ db, token, created, expiryCore }, call) {
       const grant = await call(`mlflow-artifacts/presigned/registry/${name}/${version}/data/weights.txt`);
       assert.equal(grant.status, 200);
       const signed = await grant.json();
-      assert.equal(new URL(signed.url).hostname, '127.0.0.1');
-      const bytes = await fetch(signed.url, { headers: signed.headers });
+      if (validateUrl) validateUrl(signed.url);
+      else assert.equal(new URL(signed.url).hostname, '127.0.0.1');
+      const bytes = await fetch(signed.url, { headers: signed.headers, redirect: 'error' });
       assert.equal(bytes.status, 200);
       assert.equal(await bytes.text(), expected);
     }
@@ -72,6 +79,7 @@ async function expireReplacement({ db, token, created, expiryCore }, call) {
 
 export async function exerciseRegistry(fixture) {
   const { db, url, token, created, storage } = fixture;
+  const initialUploads = (await db.prepare('SELECT count(*) AS n FROM artifact_uploads').first()).n;
   const trigger = schema.indexOf('CREATE TRIGGER');
   for (const statement of schema.slice(0, trigger).split(';').filter(s => s.trim().replace(/^--.*$/gm, '').trim())) {
     await db.prepare(statement).run();
@@ -96,18 +104,21 @@ export async function exerciseRegistry(fixture) {
     (SELECT version FROM model_aliases WHERE alias='champion') AS target,
     (SELECT count(*) FROM artifact_uploads) AS uploads`).first();
   const before = await counts();
-  assert.deepEqual(before, { versions: 2, pins: 5, target: 2, uploads: 5 });
+  assert.deepEqual(before, { versions: 2, pins: 5, target: 2, uploads: initialUploads + 4 });
   // Only the disposable catalog is seeded here. No provider request is made.
-  await db.prepare(`INSERT INTO artifact_uploads
-    (upload_id,experiment_id,run_id,path,object_key,num_parts,state)
-    VALUES ('partial',?,?,'partial/file','partial',1,'uploading'),
-           ('ambiguous',?,?,'model/data','ambiguous',1,'available')`)
-    .bind(created.experiment, created.run, created.experiment, created.run).run();
-  assert.equal((await call(version, { name, source: `runs:/${created.run}/partial` })).status, 404);
-  assert.equal((await call(version, { name, source })).status, 400);
-  await db.prepare("UPDATE artifact_uploads SET path='model/bad%2Ffile' WHERE upload_id='ambiguous'").run();
-  assert.equal((await call(version, { name, source })).status, 400);
-  await db.prepare("DELETE FROM artifact_uploads WHERE upload_id IN ('partial','ambiguous')").run();
+  try {
+    await db.prepare(`INSERT INTO artifact_uploads
+      (upload_id,experiment_id,run_id,path,object_key,num_parts,state)
+      VALUES ('partial',?,?,'partial/file','partial',1,'uploading'),
+             ('ambiguous',?,?,'model/data','ambiguous',1,'available')`)
+      .bind(created.experiment, created.run, created.experiment, created.run).run();
+    assert.equal((await call(version, { name, source: `runs:/${created.run}/partial` })).status, 404);
+    assert.equal((await call(version, { name, source })).status, 400);
+    await db.prepare("UPDATE artifact_uploads SET path='model/bad%2Ffile' WHERE upload_id='ambiguous'").run();
+    assert.equal((await call(version, { name, source })).status, 400);
+  } finally {
+    await db.prepare("DELETE FROM artifact_uploads WHERE upload_id IN ('partial','ambiguous')").run();
+  }
   assert.deepEqual(await counts(), before);
   await assert.rejects(db.prepare(`DELETE FROM artifact_uploads WHERE upload_id=(
     SELECT upload_id FROM model_version_files WHERE version=1 AND path='data/weights.txt')`).run(),
@@ -145,7 +156,9 @@ export async function exerciseRegistry(fixture) {
   assert.equal((await call(alias + '?name=' + name + '&alias=champion')).status, 403);
   // The combined run retains one terminal abort receipt and no additional object.
   assert.deepEqual(await counts(), { ...before, uploads: before.uploads + (fixture.expiryCore ? 1 : 0) });
-  assert.equal(storage.uploads.size, 0);
-  assert.equal(storage.objects.size, before.uploads);
+  if (storage) {
+    assert.equal(storage.uploads.size, 0);
+    assert.equal(storage.objects.size, before.uploads);
+  }
   console.log('PASS scoped Registry writes, denied renewal and unchanged snapshot after rejection');
 }
