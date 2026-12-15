@@ -17,12 +17,23 @@ if sys.argv[1] == 'create':
     print(json.dumps({'experiment': experiment, 'run': run.info.run_id, 'uri': run.info.artifact_uri}))
 else:
     run_id, experiment = sys.argv[2:]
+    recovery = sys.argv[1] == 'recovery'
     run = client.get_run(run_id)
     assert run.info.artifact_uri == f'mlflow-artifacts:/experiments/{experiment}/runs/{run_id}/artifacts'
     assert run.data.params['fixture'] == 'combined'
     with tempfile.TemporaryDirectory() as directory:
         source = pathlib.Path(directory) / 'sample.txt'
         source.write_bytes(b'integrated tracking and transfer bytes')
+        if recovery:
+            try:
+                client.log_artifact(run_id, str(source), 'recovery')
+            except Exception:
+                pass
+            else:
+                raise AssertionError('lost completion reply must fail the first SDK attempt')
+            client.log_artifact(run_id, str(source), 'recovery')
+            print('PASS SDK retry created a new reservation')
+            sys.exit(0)
         client.log_artifact(run_id, str(source), 'nested')
         target = pathlib.Path(directory) / 'download'
         target.mkdir()

@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { openSync, writeSync, closeSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
-import { DeleteObjectCommand, HeadObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { DeleteObjectCommand, HeadObjectCommand, ListObjectsV2Command, ListMultipartUploadsCommand, S3Client } from '@aws-sdk/client-s3';
 import { preflight } from '../p07-r2/preflight.mjs';
 const live = process.env.TENJIN_R2_LIVE === '1';
 let journal;
@@ -13,7 +13,8 @@ if (live) {
   if (!isAbsolute(process.env.TENJIN_R2_JOURNAL || '')) throw Error('TENJIN_R2_JOURNAL must be a new absolute path');
   journal = openSync(process.env.TENJIN_R2_JOURNAL, 'wx', 0o600);
 }
-const record = entry => { if (journal !== undefined) writeSync(journal, JSON.stringify(entry) + '\n'); };
+const events = [];
+const record = entry => { events.push(entry); if (journal !== undefined) writeSync(journal, JSON.stringify(entry) + '\n'); };
 const moduleName=process.env.MINIFLARE_MODULE ? pathToFileURL(process.env.MINIFLARE_MODULE).href : 'miniflare';
 const {Miniflare}=await import(moduleName);
 const root=fileURLToPath(new URL('../..',import.meta.url));
@@ -28,15 +29,20 @@ const endpoint=live ? process.env.R2_ENDPOINT : (await r2.ready).toString().repl
 const bundle=process.env.P07_R2_BUNDLE || '/private/tmp/tenjin-p07-r2-bundle/r2-storage.js';
 const date='2026-12-06';
 let mf;
-const storage = live ? { type:'fetcher', handler: async request => {
+let loseComplete = false;
+const storage = { type:'fetcher', handler: async request => {
   const action = new URL(request.url).pathname.slice(1);
   const operation = await request.clone().json();
   if (action === 'create') record({ state:'creating', key:operation.key, uploadId:operation.uploadId });
   if (action === 'complete') record({ state:'completing', key:operation.key, uploadId:operation.uploadId, providerUploadId:operation.providerUploadId });
   const response = await (await mf.getWorker('r2-adapter')).fetch(request);
   if (action === 'create' && response.ok) record({ state:'uploading', key:operation.key, uploadId:operation.uploadId, providerUploadId:(await response.clone().json()).providerUploadId });
+  if (action === 'complete' && response.ok && loseComplete) {
+    loseComplete = false;
+    return new Response(null, {status:503});
+  }
   return response;
-} } : {type:'worker',worker:'r2-adapter'};
+} };
 mf=new Miniflare({workers:[
   {config:{name:'gateway',compatibilityDate:date,manifest:{mainModule:'workers/gateway/index.mjs',modules:{'workers/gateway/index.mjs':file('workers/gateway/index.mjs')}},env:{CORE:{type:'worker',worker:'core'}}}},
   {config:{name:'core',compatibilityDate:date,manifest:{mainModule:'workers/core/index.mjs',modules:{
@@ -68,7 +74,7 @@ try {
   const python=process.env.PYTHON || '/private/tmp/tenjin-p01-venv/bin/python';
   async function invoke(args) {
     return new Promise((resolve,reject)=>{
-      const childEnv={...process.env,MLFLOW_TRACKING_URI:url,MLFLOW_TRACKING_TOKEN:token};
+      const childEnv={...process.env,MLFLOW_TRACKING_URI:url,MLFLOW_TRACKING_TOKEN:token,MLFLOW_HTTP_REQUEST_MAX_RETRIES:'0'};
       for (const name of ['CF_API_TOKEN','R2_ACCESS_KEY_ID','R2_SECRET_ACCESS_KEY']) delete childEnv[name];
       const child=spawn(python,[root+'/tests/integration/sdk.py',...args],{env:childEnv,stdio:['ignore','pipe','inherit']});
       let stdout=''; child.stdout.on('data',chunk=>stdout+=chunk); child.on('error',reject); child.on('exit',code=>code===0?resolve(stdout):reject(new Error(`SDK exit ${code}`)));
@@ -82,15 +88,58 @@ try {
   const row=await db.prepare("SELECT upload_id, provider_upload_id, object_key, size FROM artifact_uploads WHERE state='available' AND path='nested/sample.txt'").first();
   assert.ok(row.provider_upload_id && row.provider_upload_id !== row.upload_id);
   assert.equal(row.size, 38);
+  const rootPath=`experiments/${created.experiment}/runs/${created.run}/artifacts`;
+  const call=(method,path,body) => fetch(url+path,{method,headers:{authorization:`Bearer ${token}`,...(body ? {'content-type':'application/json'} : {})},...(body ? {body:JSON.stringify(body)} : {})});
+  const multipart=`/api/2.0/mlflow-artifacts/mpu/`;
+  const createdUpload=await call('POST',multipart+'create/'+rootPath,{path:'interrupted.bin',num_parts:1});
+  assert.equal(createdUpload.status,200);
+  const partial=await createdUpload.json();
+  const controller=new AbortController(); controller.abort();
+  await assert.rejects(fetch(partial.credentials[0].url,{method:'PUT',body:'partial',signal:controller.signal}));
+  const partialPut=await fetch(partial.credentials[0].url,{method:'PUT',body:'retry'});
+  assert.equal(partialPut.status,200);
+  assert.equal((await call('GET',`/api/2.0/mlflow-artifacts/presigned/${rootPath}/interrupted.bin`)).status,404);
+  assert.equal((await call('POST',multipart+'abort/'+rootPath,{path:'interrupted.bin',upload_id:partial.upload_id})).status,200);
+  assert.equal((await db.prepare('SELECT state FROM artifact_uploads WHERE upload_id=?').bind(partial.upload_id).first()).state,'aborted');
+  console.log('PASS cancelled part request, retry, hidden partial and guarded abort');
+  loseComplete = true;
+  process.stdout.write(await invoke(['recovery',created.run,created.experiment]));
+  assert.equal(loseComplete, false, 'completion fault must fire after R2 succeeds');
+  const recoveryRows=(await db.prepare("SELECT * FROM artifact_uploads WHERE path='recovery/sample.txt' ORDER BY rowid").all()).results;
+  assert.equal(recoveryRows.length,2);
+  const [original,retry]=recoveryRows;
+  assert.equal(original.state,'completing');
+  assert.equal(retry.state,'available');
+  assert.notEqual(original.upload_id,retry.upload_id);
+  const core=await mf.getWorker('core');
+  const reconcile=() => core.fetch(new Request(`http://core.internal/internal/artifacts/reconcile/${original.upload_id}`,{method:'POST',headers:{authorization:`Bearer ${token}`}}));
+  assert.equal((await reconcile()).status,409,'live claim cannot be stolen');
+  await db.prepare('UPDATE artifact_uploads SET claim_expires_at=0 WHERE upload_id=?').bind(original.upload_id).run();
+  const reconciled=await reconcile();
+  assert.equal(reconciled.status,200);
+  assert.equal((await reconciled.json()).state,'available');
+  assert.equal((await reconcile()).status,200,'replay returns the terminal outcome');
+  assert.equal((await db.prepare('SELECT state FROM artifact_uploads WHERE upload_id=?').bind(original.upload_id).first()).state,'available');
+  console.log('PASS lost completion reply, SDK abort and retry, guarded reconciliation and replay');
   console.log(`PASS stock MLflow SDK through workerd and ${live ? 'isolated R2' : 'local R2 S3 fixture'}`);
 } finally {
-  try { if (live && db) {
-    const client = new S3Client({region:'auto',endpoint,forcePathStyle:true,credentials:{accessKeyId:process.env.R2_ACCESS_KEY_ID,secretAccessKey:process.env.R2_SECRET_ACCESS_KEY},maxAttempts:1});
+  try { if (db) {
+    const bucket=live ? process.env.R2_BUCKET : 'tenjin-p07-fixture';
+    const client = new S3Client({region:'auto',endpoint,forcePathStyle:true,credentials:{accessKeyId:live ? process.env.R2_ACCESS_KEY_ID : 'test-access',secretAccessKey:live ? process.env.R2_SECRET_ACCESS_KEY : 'test-secret'},maxAttempts:1});
     try {
       const rows = (await db.prepare('SELECT upload_id, object_key, state FROM artifact_uploads').all()).results;
       for (const row of rows) {
+        if (row.state === 'aborted') {
+          try { await client.send(new HeadObjectCommand({Bucket:bucket,Key:row.object_key}));
+            record({state:'hold',key:row.object_key,uploadId:row.upload_id}); process.exitCode=1;
+          } catch (error) {
+            if (error.$metadata?.httpStatusCode !== 404) throw error;
+            record({state:'aborted',key:row.object_key,uploadId:row.upload_id});
+          }
+          continue;
+        }
         if (row.state !== 'available') { record({state:'hold',key:row.object_key,uploadId:row.upload_id}); process.exitCode=1; continue; }
-        const item = {Bucket:process.env.R2_BUCKET,Key:row.object_key};
+        const item = {Bucket:bucket,Key:row.object_key};
         const head = await client.send(new HeadObjectCommand(item));
         if (head.Metadata?.['write-id'] !== row.upload_id) { record({state:'hold',key:row.object_key,uploadId:row.upload_id}); process.exitCode=1; continue; }
         await client.send(new DeleteObjectCommand(item));
@@ -98,6 +147,28 @@ try {
         catch (error) { if (error.$metadata?.httpStatusCode !== 404) throw error; }
         record({state:'deleted',key:row.object_key,uploadId:row.upload_id});
       }
+      const created=events.filter(event => event.state==='creating');
+      for (const entry of created) {
+        if (!events.some(event => ['deleted','aborted'].includes(event.state) && event.key===entry.key && event.uploadId===entry.uploadId)) {
+          record({state:'hold',key:entry.key,uploadId:entry.uploadId});
+          process.exitCode=1;
+        }
+      }
+      const objects=await client.send(new ListObjectsV2Command({Bucket:bucket,MaxKeys:1}));
+      let outstanding=0;
+      if (live) {
+        const uploads=await client.send(new ListMultipartUploadsCommand({Bucket:bucket,MaxUploads:1}));
+        outstanding=uploads.Uploads?.length || 0;
+      } else {
+        // Miniflare implements neither ListMultipartUploads nor ListParts. The
+        // ledger verifies terminal outcomes, but cannot prove bucket inventory.
+        console.log('LIMITATION local S3 simulator cannot independently list multipart uploads or parts');
+      }
+      if ((objects.Contents?.length || 0) || outstanding) {
+        record({state:'hold',reason:'bucket inventory is not empty'});
+        process.exitCode=1;
+      }
+      if (!process.exitCode) console.log(live ? 'PASS teardown verified empty object and multipart inventories' : 'PASS teardown verified empty local object inventory');
     } finally { client.destroy(); }
   } } finally {
     try { await mf.dispose(); if (r2) await r2.dispose(); } finally { if (journal !== undefined) closeSync(journal); }
