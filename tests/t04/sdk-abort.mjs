@@ -55,7 +55,7 @@ try {
   try {
     const base = `http://127.0.0.1:${proxy.address().port}`;
     const code = await new Promise((resolve, reject) => {
-      const child = spawn(process.env.P07_PYTHON || '/private/tmp/tenjin-p01-venv/bin/python', [new URL('./sdk-abort.py', import.meta.url).pathname, base],
+      const child = spawn(process.env.P07_PYTHON || process.env.PYTHON || 'python3', [new URL('./sdk-abort.py', import.meta.url).pathname, base],
         { env: { PATH:process.env.PATH, MLFLOW_TRACKING_TOKEN:token, MLFLOW_HTTP_REQUEST_MAX_RETRIES:'0', MLFLOW_DISABLE_AGENT_HINT:'1', NO_PROXY:'127.0.0.1' }, stdio:'inherit' });
       child.on('error', reject); child.on('exit', resolve);
     });
