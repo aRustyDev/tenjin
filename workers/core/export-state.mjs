@@ -1,4 +1,11 @@
 // Private ledger primitive. Caller must authenticate and authorize every operation.
+// Read and export grants are the explicitly local fixture authority profile.
+const readyAuthority=`json_type(request_json,'$.bounds.experimentIds')='array'
+  AND json_array_length(request_json,'$.bounds.experimentIds') BETWEEN 1 AND 32
+  AND EXISTS (SELECT 1 FROM credentials c WHERE c.id=export_jobs.principal AND c.revoked=0 AND c.expires_at>?)
+  AND NOT EXISTS (SELECT 1 FROM json_each(request_json,'$.bounds.experimentIds') scope WHERE NOT EXISTS (
+    SELECT 1 FROM permissions p WHERE p.credential_id=export_jobs.principal AND p.experiment_id=scope.value AND p.action='read'
+  ) OR NOT EXISTS (SELECT 1 FROM permissions p WHERE p.credential_id=export_jobs.principal AND p.experiment_id=scope.value AND p.action='export'))`;
 export function exportState(db) {
   const read = async id => {
     const row = await db.prepare('SELECT * FROM export_jobs WHERE id=?').bind(id).first();
@@ -42,10 +49,10 @@ export function exportState(db) {
     },
     async markReady(id, manifest, owner, fence, now) {
       const json = JSON.stringify(manifest);
-      const result = await db.prepare("UPDATE export_jobs SET status='ready', manifest_json=?, claim_owner=NULL, claim_expires=NULL WHERE id=? AND status='running' AND claim_owner=? AND fence=? AND claim_expires>?").bind(json,id,owner,fence,now).run();
+      const result = await db.prepare(`UPDATE export_jobs SET status='ready', manifest_json=?, claim_owner=NULL, claim_expires=NULL WHERE id=? AND status='running' AND claim_owner=? AND fence=? AND claim_expires>? AND ${readyAuthority}`).bind(json,id,owner,fence,now,now).run();
       if (result.meta.changes === 1) return true;
-      const existing = await read(id);
-      if (existing?.status === 'ready' && JSON.stringify(existing.manifest) === json) return true;
+      const existing = await db.prepare(`SELECT manifest_json FROM export_jobs WHERE id=? AND status='ready' AND ${readyAuthority}`).bind(id,now).first();
+      if (existing?.manifest_json === json) return true;
       throw Error('claim lost');
     },
   };

@@ -26,6 +26,7 @@ try {
   }
   await db.prepare('CREATE TABLE fixture_faults(job_id TEXT PRIMARY KEY)').run();
   await db.prepare('CREATE TABLE fixture_revocations(job_id TEXT PRIMARY KEY)').run();
+  await db.prepare('CREATE TABLE fixture_cas_revocations(job_id TEXT PRIMARY KEY)').run();
   await db.prepare('CREATE TABLE fixture_final_faults(job_id TEXT NOT NULL,phase TEXT NOT NULL,PRIMARY KEY(job_id,phase))').run();
   await db.prepare('INSERT INTO credentials VALUES (?,?,0,?)').bind('owner',createHash('sha256').update(token).digest('hex'),Math.floor(Date.now()/1000)+300).run();
   await db.prepare("INSERT INTO permissions VALUES ('owner','one','read'),('owner','one','export')").run();

@@ -13,6 +13,10 @@ function adapter(sqlite) {
     async run() { return {meta:{changes:Number(stmt.run(...args).changes)}}; },
   }; }}; }};
 }
+function seedAccess(sqlite) {
+  sqlite.exec(readFileSync(new URL('../../workers/core/schema.sql',import.meta.url),'utf8'));
+  sqlite.exec("INSERT INTO credentials VALUES ('owner','fixture',0,9999999999); INSERT INTO permissions VALUES ('owner','one','read'),('owner','one','export');");
+}
 
 test('durable admission deduplicates and stale claims cannot publish', async () => {
   const dir=mkdtempSync(join(tmpdir(),'tenjin-export-db-'));
@@ -20,9 +24,10 @@ test('durable admission deduplicates and stale claims cannot publish', async () 
   try {
     db=new DatabaseSync(join(dir,'fixture.sqlite'));
     db.exec('CREATE TABLE runs(run_id TEXT PRIMARY KEY)');
+    seedAccess(db);
     db.exec(readFileSync(new URL('../../workers/core/migrations/0008_export_jobs.sql',import.meta.url),'utf8'));
     let state=exportState(adapter(db));
-    const input={principal:'owner',requestId:'req',bounds:{upper:3},fields:['id'],maxPages:4};
+    const input={principal:'owner',requestId:'req',bounds:{upper:3,experimentIds:['one']},fields:['id'],maxPages:4};
     const [job,duplicate]=await Promise.all([state.admit(input),state.admit(input)]);
     assert.equal(job.id,duplicate.id);
     await assert.rejects(state.admit({...input,fields:['other']}),/conflict/);
@@ -37,6 +42,9 @@ test('durable admission deduplicates and stale claims cannot publish', async () 
     await assert.rejects(state.markReady(job.id,manifest,'worker1',first.fence,16),/claim lost/);
     assert.equal(await state.markReady(job.id,manifest,'worker2',second.fence,16),true);
     assert.equal(await state.markReady(job.id,manifest,'worker2',second.fence,16),true);
+    db.exec("DELETE FROM permissions WHERE credential_id='owner' AND action='export'");
+    await assert.rejects(state.markReady(job.id,manifest,'worker2',second.fence,16),/claim lost/);
+    db.exec("INSERT INTO permissions VALUES ('owner','one','export')");
     await assert.rejects(state.markReady(job.id,{...manifest,digest:'bad'},'worker2',second.fence,16),/claim lost/);
     assert.equal((await state.get(job.id)).status,'ready');
   } finally {
@@ -49,9 +57,10 @@ test('old claimant cannot publish or contaminate the new claimant after source c
   const sqlite=new DatabaseSync(':memory:');
   try {
     sqlite.exec('CREATE TABLE runs(run_id TEXT PRIMARY KEY)');
+    seedAccess(sqlite);
     sqlite.exec(readFileSync(new URL('../../workers/core/migrations/0008_export_jobs.sql',import.meta.url),'utf8'));
     const state=exportState(adapter(sqlite));
-    const job=await state.admit({principal:'owner',requestId:'req',bounds:{upper:2},fields:['id'],maxPages:2});
+    const job=await state.admit({principal:'owner',requestId:'req',bounds:{upper:2,experimentIds:['one']},fields:['id'],maxPages:2});
     const old=await state.claim(job.id,'old',10,5);
     let time=11, value=1;
     const records=new Map();
@@ -84,9 +93,10 @@ test('new claimant reuses a committed old-fence page after the source changes', 
   const sqlite=new DatabaseSync(':memory:');
   try {
     sqlite.exec('CREATE TABLE runs(run_id TEXT PRIMARY KEY)');
+    seedAccess(sqlite);
     sqlite.exec(readFileSync(new URL('../../workers/core/migrations/0008_export_jobs.sql',import.meta.url),'utf8'));
     const state=exportState(adapter(sqlite));
-    const job=await state.admit({principal:'owner',requestId:'req',bounds:{upper:2},fields:['id'],maxPages:3});
+    const job=await state.admit({principal:'owner',requestId:'req',bounds:{upper:2,experimentIds:['one']},fields:['id'],maxPages:3});
     const old=await state.claim(job.id,'old',10,5);
     let time=11, first=1, reads=0;
     const records=new Map();
@@ -110,9 +120,10 @@ test('takeover ignores a complete old-fence object without a receipt', async () 
   const sqlite=new DatabaseSync(':memory:');
   try {
     sqlite.exec('CREATE TABLE runs(run_id TEXT PRIMARY KEY)');
+    seedAccess(sqlite);
     sqlite.exec(readFileSync(new URL('../../workers/core/migrations/0008_export_jobs.sql',import.meta.url),'utf8'));
     const state=exportState(adapter(sqlite));
-    const job=await state.admit({principal:'owner',requestId:'uncommitted',bounds:{upper:2},fields:['id'],maxPages:2});
+    const job=await state.admit({principal:'owner',requestId:'uncommitted',bounds:{upper:2,experimentIds:['one']},fields:['id'],maxPages:2});
     const old=await state.claim(job.id,'old',10,5);
     let time=11, value=1, reads=0;
     const records=new Map();

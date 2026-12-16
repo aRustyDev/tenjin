@@ -28,6 +28,7 @@ try {
   await db.batch(schema.match(/\s*(?:CREATE TRIGGER\b[\s\S]*?\bEND|[^;]+);/g).map(s=>db.prepare(s)));
   await db.prepare('CREATE TABLE fixture_faults (job_id TEXT PRIMARY KEY)').run();
   await db.prepare('CREATE TABLE fixture_revocations (job_id TEXT PRIMARY KEY)').run();
+  await db.prepare('CREATE TABLE fixture_cas_revocations (job_id TEXT PRIMARY KEY)').run();
   await db.prepare('CREATE TABLE fixture_final_faults (job_id TEXT NOT NULL,phase TEXT NOT NULL,PRIMARY KEY(job_id,phase))').run();
   await db.prepare('CREATE TABLE fixture_ready (job_id TEXT NOT NULL)').run();
   await db.prepare("CREATE TRIGGER fixture_ready_count AFTER UPDATE OF status ON export_jobs WHEN OLD.status<>'ready' AND NEW.status='ready' BEGIN INSERT INTO fixture_ready VALUES (NEW.id); END;").run();
@@ -80,5 +81,20 @@ try {
   assert.equal(deniedStatus.status,'errored',JSON.stringify(deniedStatus));
   assert.notEqual((await ledger.get(deniedJob.id)).status,'ready');
   assert.equal((await db.prepare('SELECT count(*) AS n FROM export_chunks WHERE job_id=?').bind(deniedJob.id).first()).n,1);
+  await db.prepare("INSERT INTO permissions VALUES ('owner','one','read')").run();
+  const casAdmission=await core.fetch(new Request('https://core.internal/internal/export/admit',{method:'POST',headers:{authorization:`Bearer ${token}`,'content-type':'application/json'},body:JSON.stringify({requestId:'cas-revoked',bounds:{experimentIds:['one']},fields:['id'],maxPages:3})}));
+  const casJob=await casAdmission.json();
+  await db.prepare('INSERT INTO fixture_cas_revocations VALUES (?)').bind(casJob.id).run();
+  const casUrl=`http://local.test/?id=${casJob.id}`;
+  assert.equal((await worker.fetch(new Request(casUrl,{method:'POST'}))).status,200);
+  let casStatus;
+  for(let i=0;i<150;i++) {
+    casStatus=await (await worker.fetch(new Request(casUrl))).json();
+    if (casStatus.status==='errored'||casStatus.status==='complete') break;
+    await new Promise(resolve=>setTimeout(resolve,100));
+  }
+  assert.equal(casStatus.status,'errored',JSON.stringify(casStatus));
+  assert.notEqual((await ledger.get(casJob.id)).status,'ready');
+  assert.equal((await db.prepare('SELECT count(*) AS n FROM fixture_ready WHERE job_id=?').bind(casJob.id).first()).n,0);
   console.log('PASS local Workflow scoped Core read, duplicate start, lost-ack retry and in-flight revocation');
 } finally {await mf?.dispose(); await rm(directory,{recursive:true,force:true});}

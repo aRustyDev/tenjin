@@ -103,6 +103,7 @@ export async function runExport(jobId, {state, reader, objects, claim, clock}, h
     await checkObjects();
     await hooks.beforeReady?.();
     await checkObjects();
+    await hooks.beforeReadyCas?.();
     await state.markReady(jobId, entry, claim.owner, claim.fence, clock());
     await hooks.afterReady?.();
     return entry;

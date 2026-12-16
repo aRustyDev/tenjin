@@ -27,9 +27,13 @@ const open = async () => {
 try {
   let {objects, ledger, db} = await open();
   await db.prepare('CREATE TABLE runs(run_id TEXT PRIMARY KEY)').run();
+  const base=await readFile(new URL('../../workers/core/schema.sql',import.meta.url),'utf8');
+  await db.batch(base.match(/\s*(?:CREATE TRIGGER\b[\s\S]*?\bEND|[^;]+);/g).map(s=>db.prepare(s)));
+  await db.prepare("INSERT INTO credentials VALUES ('owner','fixture',0,9999999999)").run();
+  await db.prepare("INSERT INTO permissions VALUES ('owner','one','read'),('owner','one','export')").run();
   const schema=await readFile(new URL('../../workers/core/migrations/0008_export_jobs.sql',import.meta.url),'utf8');
   await db.batch(schema.match(/\s*(?:CREATE TRIGGER\b[\s\S]*?\bEND|[^;]+);/g).map(s=>db.prepare(s)));
-  job = await ledger.admit({principal:'owner',requestId:'req',bounds:{upper:2},fields:['id'],maxPages:3});
+  job = await ledger.admit({principal:'owner',requestId:'req',bounds:{upper:2,experimentIds:['one']},fields:['id'],maxPages:3});
   const acquired = await ledger.claim(job.id,'worker',100,100);
   const claim = {owner:'worker', fence:acquired.fence};
   const clock = () => 101;
@@ -46,7 +50,7 @@ try {
   assert.deepEqual(JSON.parse(new TextDecoder().decode(chunks[0])), [{id:1}]);
   assert.equal(await objects.putIfAbsent(`${job.id}/attempts/${claim.fence}/chunks/0`, new TextEncoder().encode('overwrite')), false);
   assert.equal((await ledger.get(job.id)).status,'ready');
-  const nextJob=await ledger.admit({principal:'owner',requestId:'two',bounds:{upper:2},fields:['id'],maxPages:3});
+  const nextJob=await ledger.admit({principal:'owner',requestId:'two',bounds:{upper:2,experimentIds:['one']},fields:['id'],maxPages:3});
   const old=await ledger.claim(nextJob.id,'old',200,5);
   row=7; calls=0;
   await assert.rejects(runExport(nextJob.id,{state:ledger,reader,objects,claim:{owner:'old',fence:old.fence},clock:()=>201},{afterChunk(){throw Error('interrupted');}}),/interrupted/);
