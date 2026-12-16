@@ -23,7 +23,7 @@ async function runResponse(db, run, digest, now) {
     ORDER BY step DESC,timestamp DESC,value DESC,rowid DESC LIMIT 1) AND ${runScope}`).bind(run.run_id,run.run_id,digest,now,'read').all()).results;
   let inputs, outputs;
   try {
-    inputs = (await db.prepare(`SELECT value FROM run_dataset_inputs WHERE run_id=? AND ${runScope}`).bind(run.run_id,run.run_id,digest,now,'read').all()).results.map(r=>JSON.parse(r.value));
+    inputs = (await db.prepare(`SELECT d.dataset,i.tags FROM run_dataset_inputs i JOIN lineage_datasets d ON d.experiment_id=i.experiment_id AND d.name=i.name AND d.digest=i.digest WHERE i.run_id=? AND ${runScope}`).bind(run.run_id,run.run_id,digest,now,'read').all()).results.map(r=>({dataset:JSON.parse(r.dataset),tags:JSON.parse(r.tags)}));
     outputs = (await db.prepare(`SELECT model_id,step FROM run_model_outputs WHERE run_id=? AND ${runScope}`).bind(run.run_id,run.run_id,digest,now,'read').all()).results;
   } catch (e) { if (!String(e).includes('no such table')) throw e; }
   return {...(inputs ? {inputs:{dataset_inputs:inputs},outputs:{model_outputs:outputs}} : {}),info: {run_id:run.run_id, run_uuid:run.run_id, experiment_id:run.experiment_id,
@@ -67,7 +67,8 @@ export async function handleTracking(request, db, digest, now) {
       const modelId = path.slice('logged-models/'.length);
       const row = await db.prepare(`SELECT m.* FROM logged_models m WHERE m.model_id=? AND EXISTS (SELECT 1 FROM credentials c JOIN permissions p ON p.credential_id=c.id WHERE c.digest=? AND c.revoked=0 AND c.expires_at>? AND p.experiment_id=m.experiment_id AND p.action='read')`).bind(modelId,digest,now).first();
       if (!row) return error(404,'RESOURCE_DOES_NOT_EXIST','Model not found');
-      const versions = (await db.prepare(`SELECT v.name,v.version FROM model_versions v WHERE v.model_id=? AND EXISTS (SELECT 1 FROM credentials c JOIN model_permissions p ON p.credential_id=c.id WHERE c.digest=? AND c.revoked=0 AND c.expires_at>? AND p.name=v.name AND p.action='read') ORDER BY v.name,v.version`).bind(modelId,digest,now).all()).results;
+      const versions = (await db.prepare(`SELECT v.name,v.version FROM model_versions v WHERE v.model_id=? AND EXISTS (SELECT 1 FROM credentials c JOIN model_permissions p ON p.credential_id=c.id WHERE c.digest=? AND c.revoked=0 AND c.expires_at>? AND p.name=v.name AND p.action='read') AND EXISTS (SELECT 1 FROM credentials c JOIN permissions p ON p.credential_id=c.id WHERE c.digest=? AND c.revoked=0 AND c.expires_at>? AND p.experiment_id=? AND p.action='read') ORDER BY v.name,v.version`).bind(modelId,digest,now,digest,now,row.experiment_id).all()).results;
+      if (!await db.prepare(`SELECT 1 WHERE ${runScope}`).bind(row.source_run_id,digest,now,'read').first()) return denied();
       const tags = versions.length ? [{key:'mlflow.modelVersions',value:JSON.stringify(versions.map(v=>({name:v.name,version:String(v.version)})))}] : [];
       return Response.json({model:{info:{experiment_id:row.experiment_id,model_id:row.model_id,name:row.name,artifact_uri:`mlflow-artifacts:/experiments/${row.experiment_id}/runs/${row.source_run_id}/artifacts/${row.directory}`,creation_timestamp_ms:row.created_at,last_updated_timestamp_ms:row.created_at,source_run_id:row.source_run_id,status:'LOGGED_MODEL_PENDING',tags},data:{params:[],metrics:[]}}});
     }
@@ -116,9 +117,26 @@ export async function handleTracking(request, db, digest, now) {
     }
     if (request.method === 'GET') return Response.json({run:await runResponse(db,run,digest,now)});
     if (path === 'runs/log-inputs') {
-      if (!Array.isArray(payload.datasets) || payload.models?.length || payload.datasets.length > 100 || payload.datasets.some(d => !d?.dataset || !goodText(d.dataset.digest,128))) return invalid();
-      const statements = payload.datasets.map(d => db.prepare(`INSERT INTO run_dataset_inputs SELECT ?,?,? WHERE ${runScope} ON CONFLICT(run_id,digest) DO UPDATE SET value=excluded.value`).bind(id,d.dataset.digest,JSON.stringify(d),id,digest,now,'write'));
-      if (statements.length) { const results=await db.batch(statements); if (results.some(r=>!r.meta.changes)) return denied(); }
+      const stringField=(value,max)=>typeof value==='string' && value.length<=max;
+      const fields=(value,allowed)=>Object.keys(value).every(key=>allowed.includes(key));
+      const validDataset=d=>d && typeof d==='object' && !Array.isArray(d) && fields(d,['dataset','tags']) && d.dataset && typeof d.dataset==='object' && !Array.isArray(d.dataset) && fields(d.dataset,['name','digest','source_type','source','schema','profile'])
+        && stringField(d.dataset.name,500) && stringField(d.dataset.digest,36)
+        && stringField(d.dataset.source_type,250) && stringField(d.dataset.source,65535)
+        && (d.dataset.schema == null || stringField(d.dataset.schema,1048575))
+        && (d.dataset.profile == null || stringField(d.dataset.profile,16777215))
+        && (d.tags == null || (Array.isArray(d.tags) && d.tags.every(t=>t && typeof t==='object' && !Array.isArray(t) && fields(t,['key','value']) && stringField(t.key,255) && stringField(t.value,500))));
+      if (!Array.isArray(payload.datasets) || payload.models?.length || payload.datasets.length > 100 || payload.datasets.some(d=>!validDataset(d))) return invalid();
+      const unique = new Map();
+      for (const d of payload.datasets) { const key=JSON.stringify([d.dataset.name,d.dataset.digest]); if (!unique.has(key)) unique.set(key,d); }
+      const statements=[];
+      for (const d of unique.values()) {
+        statements.push(db.prepare(`INSERT INTO lineage_datasets SELECT r.experiment_id,?,?,? FROM runs r WHERE r.run_id=? AND ${runScope} ON CONFLICT DO NOTHING`).bind(d.dataset.name,d.dataset.digest,JSON.stringify(d.dataset),id,id,digest,now,'write'));
+        statements.push(db.prepare(`INSERT INTO run_dataset_inputs SELECT r.run_id,r.experiment_id,?,?,? FROM runs r WHERE r.run_id=? AND ${runScope} ON CONFLICT DO NOTHING`).bind(d.dataset.name,d.dataset.digest,JSON.stringify(d.tags || []),id,id,digest,now,'write'));
+      }
+      if (statements.length) {
+        await db.batch(statements);
+        if (!await db.prepare(`SELECT 1 WHERE ${runScope}`).bind(id,digest,now,'write').first()) return denied();
+      }
       return Response.json({});
     }
     if (path === 'runs/outputs') {

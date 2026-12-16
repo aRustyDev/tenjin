@@ -11,6 +11,12 @@ client = MlflowClient(tracking_uri=url, registry_uri=url)
 run = client.get_run('run')
 dataset = Dataset('t01-dataset', '12345678', 'code', '{"uri":"synthetic"}')
 client.log_inputs(run.info.run_id, datasets=[DatasetInput(dataset, [InputTag('mlflow.data.context', 'training')])])
+second = Dataset('t01-second', '12345678', 'code', '{"uri":"second"}')
+client.log_inputs(run.info.run_id, datasets=[DatasetInput(second, [InputTag('variant', 'first')]), DatasetInput(Dataset('t01-second', '12345678', 'code', '{"uri":"duplicate"}'), [InputTag('variant', 'duplicate')])])
+client.log_inputs(run.info.run_id, datasets=[DatasetInput(Dataset('t01-second', '12345678', 'code', '{"uri":"changed"}'), [InputTag('variant', 'changed')])])
+other_run = client.create_run('ex')
+client.log_inputs(other_run.info.run_id, datasets=[DatasetInput(Dataset('t01-second', '12345678', 'code', '{"uri":"other"}'), [InputTag('variant', 'other')])])
+assert client.get_run(other_run.info.run_id).inputs.dataset_inputs[0].dataset.source == '{"uri":"second"}'
 model = client.create_logged_model('ex', name='t01-logged-model', source_run_id='run')
 client.log_outputs('run', [LoggedModelOutput(model.model_id, 0)])
 print('SEED ' + model.model_id, flush=True)
@@ -22,6 +28,10 @@ version = client.create_model_version('model', f'models:/{model.model_id}', run_
 run = client.get_run('run')
 model_read = client.get_logged_model(model.model_id)
 version_read = client.get_model_version('model', version.version)
+assert len(run.inputs.dataset_inputs) == 2
+assert run.inputs.dataset_inputs[1].dataset.name == 't01-second'
+assert run.inputs.dataset_inputs[1].dataset.source == '{"uri":"second"}'
+assert run.inputs.dataset_inputs[1].tags[0].value == 'first'
 assert run.inputs.dataset_inputs[0].dataset.name == 't01-dataset'
 assert run.inputs.dataset_inputs[0].dataset.digest == '12345678'
 assert run.outputs.model_outputs[0].model_id == model.model_id

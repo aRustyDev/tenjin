@@ -7,11 +7,21 @@ CREATE TABLE logged_models (
   directory TEXT NOT NULL,
   created_at INTEGER NOT NULL
 );
+CREATE TABLE lineage_datasets (
+  experiment_id TEXT NOT NULL REFERENCES experiments(experiment_id),
+  name TEXT NOT NULL,
+  digest TEXT NOT NULL,
+  dataset TEXT NOT NULL,
+  PRIMARY KEY(experiment_id, name, digest)
+);
 CREATE TABLE run_dataset_inputs (
   run_id TEXT NOT NULL REFERENCES runs(run_id),
+  experiment_id TEXT NOT NULL REFERENCES experiments(experiment_id),
+  name TEXT NOT NULL,
   digest TEXT NOT NULL,
-  value TEXT NOT NULL,
-  PRIMARY KEY(run_id, digest)
+  tags TEXT NOT NULL,
+  PRIMARY KEY(run_id, name, digest),
+  FOREIGN KEY(experiment_id, name, digest) REFERENCES lineage_datasets(experiment_id, name, digest)
 );
 CREATE TABLE run_model_outputs (
   run_id TEXT NOT NULL REFERENCES runs(run_id),
