@@ -5,6 +5,7 @@ import sys
 from urllib.parse import urlsplit
 
 from mlflow import MlflowClient
+from mlflow.exceptions import RestException
 
 fixture = json.load(sys.stdin)
 origin = fixture['url']
@@ -17,3 +18,12 @@ client = MlflowClient(tracking_uri=origin, registry_uri=origin)
 name = fixture['name']
 if client.create_registered_model(name).name != name or client.get_registered_model(name).name != name:
     raise RuntimeError('Registry readback mismatch')
+
+# A private FTS hit must never be mistaken for a working public SDK route.
+try:
+    client.search_registered_models(max_results=1)
+except RestException as error:
+    if error.error_code != 'ENDPOINT_NOT_FOUND':
+        raise RuntimeError('Unexpected public search rejection') from None
+else:
+    raise RuntimeError('Public search unexpectedly enabled')
