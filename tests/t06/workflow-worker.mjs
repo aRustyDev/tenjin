@@ -1,0 +1,39 @@
+// Local-only Workflow fixture with synthetic read authorization and rows.
+import {WorkflowEntrypoint} from 'cloudflare:workers';
+import {exportState} from '../../workers/core/export-state.mjs';
+import {runExport} from '../../workers/export/local-workflow.mjs';
+import {r2Objects} from '../../workers/export/r2-objects.mjs';
+
+export class ExportFixture extends WorkflowEntrypoint {
+  async run(event, step) {
+    const id=event.payload.jobId;
+    return step.do('recover export', {retries:{limit:2,delay:'1 second',backoff:'constant'}}, async () => {
+      const ledger=exportState(this.env.DB);
+      const clock=()=>Math.floor(Date.now()/1000);
+      const existing=await ledger.get(id);
+      if (existing?.status==='ready') return {jobId:id,status:'ready'};
+      const owner=event.instanceId;
+      const acquired=existing?.claimOwner===owner && existing.claimExpires>clock() ? existing : await ledger.claim(id,owner,clock(),300);
+      if (!acquired) throw Error('claim unavailable');
+      const reader={async authorize() {}, async page(_job,cursor) {return cursor===null ? {rows:[{id:1}],next:1} : {rows:[{id:2}],next:null};}};
+      const result=await runExport(id,{state:ledger,reader,objects:r2Objects(this.env.EXPORTS),claim:{owner,fence:acquired.fence},clock},{afterChunkPut:async () => {
+        const write=await this.env.DB.prepare('INSERT OR IGNORE INTO fixture_faults (job_id) VALUES (?)').bind(id).run();
+        if (write.meta.changes === 1) throw Error('injected lost chunk acknowledgement');
+      }});
+      return {jobId:result.jobId,status:result.status};
+    });
+  }
+}
+
+export default {
+  async fetch(request,_env,ctx) {
+    const id=new URL(request.url).searchParams.get('id');
+    if (!id) return new Response('missing id',{status:400});
+    if (request.method==='POST') {
+      try { await ctx.exports.ExportFixture.create({id,params:{jobId:id}}); }
+      catch { const existing=await ctx.exports.ExportFixture.get(id); await existing.status(); }
+    }
+    const instance=await ctx.exports.ExportFixture.get(id);
+    return Response.json(await instance.status());
+  },
+};

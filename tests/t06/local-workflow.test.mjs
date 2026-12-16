@@ -72,7 +72,7 @@ test('interrupted chunk and lost ready write resume same job without exposing pa
 test('tampered chunk prevents publication and completed downloads', async () => {
   const f = fixture();
   await assert.rejects(runExport('job-1', f, {beforeReady() {throw Error('stop');}}), /stop/);
-  f.records.set('job-1/chunks/0', new TextEncoder().encode('changed'));
+  f.records.set('job-1/attempts/1/chunks/0', new TextEncoder().encode('changed'));
   await assert.rejects(runExport('job-1', f), /object verification failed/);
   assert.equal(f.readyCount(), 0);
   await assert.rejects(downloadExport('job-1', 'owner', f), /unavailable/);
@@ -81,14 +81,14 @@ test('tampered chunk prevents publication and completed downloads', async () => 
 test('corruption after ready blocks download', async () => {
   const f = fixture();
   await runExport('job-1', f);
-  f.records.set('job-1/chunks/0', new TextEncoder().encode('changed'));
+  f.records.set('job-1/attempts/1/chunks/0', new TextEncoder().encode('changed'));
   await assert.rejects(downloadExport('job-1', 'owner', f), /object verification failed/);
 });
 
 test('corruption at the ready boundary blocks publication', async () => {
   const f = fixture();
   await assert.rejects(runExport('job-1', f, {beforeReady() {
-    f.records.set('job-1/chunks/0', new TextEncoder().encode('changed'));
+    f.records.set('job-1/attempts/1/chunks/0', new TextEncoder().encode('changed'));
   }}), /object verification failed/);
   assert.equal(f.readyCount(), 0);
 });

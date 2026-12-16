@@ -29,7 +29,7 @@ export async function runExport(jobId, {state, reader, objects, claim, clock}, h
     if (ordinal >= job.maxPages) throw Error('page limit exceeded');
     await reader.authorize(job);
     await assertClaim();
-    const key = `${jobId}/chunks/${ordinal}`;
+    const key = `${jobId}/attempts/${claim.fence}/chunks/${ordinal}`;
     let envelope = await objects.get(key);
     let item;
     if (envelope === null) {
@@ -61,7 +61,7 @@ export async function runExport(jobId, {state, reader, objects, claim, clock}, h
   }
   const manifest = {version: 1, jobId, bounds: job.bounds, fields: job.fields, chunks};
   const bytes = encoder.encode(JSON.stringify(manifest));
-  const entry = {key: `${jobId}/manifest`, size: bytes.byteLength, digest: await digest(bytes)};
+  const entry = {key: `${jobId}/attempts/${claim.fence}/manifest`, size: bytes.byteLength, digest: await digest(bytes)};
   await storeImmutable(objects, entry.key, bytes);
   await verify(objects, entry);
   for (const item of chunks) await verify(objects, item);

@@ -42,7 +42,7 @@ try {
   assert.equal(calls, 2);
   const chunks = await downloadExport(job.id, 'owner', {state, reader, objects});
   assert.deepEqual(JSON.parse(new TextDecoder().decode(chunks[0])), [{id:1}]);
-  assert.equal(await objects.putIfAbsent(`${job.id}/chunks/0`, new TextEncoder().encode('overwrite')), false);
+  assert.equal(await objects.putIfAbsent(`${job.id}/attempts/${claim.fence}/chunks/0`, new TextEncoder().encode('overwrite')), false);
   assert.equal((await ledger.get(job.id)).status,'ready');
   console.log('PASS local D1 and R2 persist atomic chunks and job state across runtime restart and reject overwrite');
 } finally {

@@ -44,7 +44,7 @@ test('durable admission deduplicates and stale claims cannot publish', async () 
   }
 });
 
-test('old claimant cannot publish or make its late chunk acceptable to a new claimant', async () => {
+test('old claimant cannot publish or contaminate the new claimant after source change', async () => {
   const sqlite=new DatabaseSync(':memory:');
   try {
     sqlite.exec(readFileSync(new URL('../../workers/core/migrations/0008_export_jobs.sql',import.meta.url),'utf8'));
@@ -65,8 +65,14 @@ test('old claimant cannot publish or make its late chunk acceptable to a new cla
     value=99;
     release();
     await assert.rejects(stale,/claim lost/);
-    await assert.rejects(runExport(job.id,{state,reader,objects,claim:{owner:'new',fence:current.fence},clock:()=>time}),/object verification failed/);
-    assert.equal((await state.get(job.id)).status,'running');
-    await assert.rejects(downloadExport(job.id,'owner',{state,reader,objects}),/unavailable/);
+    await runExport(job.id,{state,reader,objects,claim:{owner:'new',fence:current.fence},clock:()=>time});
+    assert.equal((await state.get(job.id)).status,'ready');
+    const chunks=await downloadExport(job.id,'owner',{state,reader,objects});
+    assert.deepEqual(JSON.parse(new TextDecoder().decode(chunks[0])),[{id:99}]);
+    assert.ok(records.has(`${job.id}/attempts/${old.fence}/chunks/0`));
+    // The old invocation has finished, so its abandoned local prefix can be retired.
+    records.delete(`${job.id}/attempts/${old.fence}/chunks/0`);
+    assert.equal(records.has(`${job.id}/attempts/${old.fence}/chunks/0`),false);
+    assert.ok(records.has(`${job.id}/attempts/${current.fence}/chunks/0`));
   } finally {sqlite.close();}
 });
