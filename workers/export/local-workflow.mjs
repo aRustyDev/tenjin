@@ -5,10 +5,9 @@ async function digest(bytes) {
   return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), b => b.toString(16).padStart(2, '0')).join('');
 }
 async function storeImmutable(objects, key, bytes) {
+  await objects.putIfAbsent(key, bytes);
   const existing = await objects.get(key);
-  if (existing !== null) {
-    if (await digest(existing) !== await digest(bytes)) throw Error('immutable object mismatch');
-  } else await objects.put(key, bytes);
+  if (existing === null || await digest(existing) !== await digest(bytes)) throw Error('immutable object mismatch');
 }
 async function verify(objects, item) {
   const bytes = await objects.get(item.key);
@@ -27,20 +26,25 @@ export async function runExport(jobId, {state, reader, objects}, hooks = {}) {
     if (ordinal >= job.maxPages) throw Error('page limit exceeded');
     await reader.authorize(job);
     const key = `${jobId}/chunks/${ordinal}`;
-    const metadataKey = `${key}.meta`;
-    const metadata = await objects.get(metadataKey);
+    let envelope = await objects.get(key);
     let item;
-    if (metadata !== null) {
-      item = JSON.parse(new TextDecoder().decode(metadata));
-      if (item.key !== key || item.cursor !== cursor) throw Error('chunk metadata mismatch');
-    } else {
+    if (envelope === null) {
       // The reader also checks current initiating authority for each new page.
       const page = await reader.page(job, cursor);
       const bytes = encoder.encode(JSON.stringify(page.rows));
-      item = {key, cursor, size: bytes.byteLength, digest: await digest(bytes), count: page.rows.length, next: page.next};
-      await storeImmutable(objects, key, bytes);
-      await storeImmutable(objects, metadataKey, encoder.encode(JSON.stringify(item)));
+      const chunk = {version:1, jobId, ordinal, bounds:job.bounds, fields:job.fields, cursor, next:page.next, rows:page.rows, rowsDigest:await digest(bytes)};
+      await objects.putIfAbsent(key, encoder.encode(JSON.stringify(chunk)));
+      await hooks.afterChunkPut?.(ordinal);
+      envelope = await objects.get(key);
     }
+    if (envelope === null) throw Error('chunk missing');
+    let chunk;
+    try { chunk = JSON.parse(new TextDecoder().decode(envelope)); } catch { throw Error('object verification failed'); }
+    if (chunk.version !== 1 || chunk.jobId !== jobId || chunk.ordinal !== ordinal ||
+        JSON.stringify(chunk.bounds) !== JSON.stringify(job.bounds) || JSON.stringify(chunk.fields) !== JSON.stringify(job.fields) ||
+        JSON.stringify(chunk.cursor) !== JSON.stringify(cursor) || !Array.isArray(chunk.rows) || !Object.hasOwn(chunk, 'next') ||
+        chunk.rowsDigest !== await digest(encoder.encode(JSON.stringify(chunk.rows)))) throw Error('object verification failed');
+    item = {key, cursor, size:envelope.byteLength, digest:await digest(envelope), count:chunk.rows.length, next:chunk.next};
     await verify(objects, item);
     chunks.push(item);
     await hooks.afterChunk?.(ordinal);
@@ -70,6 +74,9 @@ export async function downloadExport(jobId, actor, {state, reader, objects}) {
   const manifest = JSON.parse(new TextDecoder().decode(manifestBytes));
   if (manifest.jobId !== jobId || manifest.version !== 1 || !Array.isArray(manifest.chunks)) throw Error('invalid manifest');
   const parts = [];
-  for (const item of manifest.chunks) parts.push(await verify(objects, item));
+  for (const item of manifest.chunks) {
+    const envelope = JSON.parse(new TextDecoder().decode(await verify(objects, item)));
+    parts.push(encoder.encode(JSON.stringify(envelope.rows)));
+  }
   return parts;
 }

@@ -13,7 +13,7 @@ function fixture() {
   };
   const objects = {
     async get(key) { return records.get(key) ?? null; },
-    async put(key, bytes) { if (records.has(key)) throw Error('duplicate key'); records.set(key, bytes.slice()); },
+    async putIfAbsent(key, bytes) { if (records.has(key)) return false; records.set(key, bytes.slice()); return true; },
   };
   const reader = {
     async authorize(_job, actor = 'owner') { if (!allowed || actor !== 'owner') throw Error('denied'); },
@@ -21,6 +21,35 @@ function fixture() {
   };
   return {state, objects, reader, records, job, revoke() {allowed = false;}, changeFirstPage() {firstRows = [{id:99}];}, readyCount:()=>readyCount, requests:()=>requests};
 }
+
+test('lost chunk acknowledgment reuses the committed page after source changes', async () => {
+  const f = fixture();
+  await assert.rejects(runExport('job-1', f, {afterChunkPut() {throw Error('ack lost');}}), /ack lost/);
+  assert.equal(f.requests(), 1);
+  f.changeFirstPage();
+  await assert.rejects(downloadExport('job-1', 'owner', f), /unavailable/);
+  await runExport('job-1', f);
+  assert.equal(f.requests(), 2);
+  assert.deepEqual(JSON.parse(new TextDecoder().decode((await downloadExport('job-1', 'owner', f))[0])), [{id:1},{id:2}]);
+});
+
+test('competing writers adopt the first committed chunk', async () => {
+  const f = fixture();
+  let entrants = 0, release;
+  const barrier = new Promise(resolve => {release = resolve;});
+  const original = f.reader.page.bind(f.reader);
+  f.reader.page = async (job, cursor) => {
+    if (cursor !== null) return original(job, cursor);
+    const result = await original(job, cursor);
+    if (++entrants === 2) release();
+    await barrier;
+    return result;
+  };
+  const results = await Promise.all([runExport('job-1', f), runExport('job-1', f)]);
+  assert.equal(results[0].status, 'ready');
+  assert.equal(results[1].status, 'ready');
+  assert.equal(f.readyCount(), 1);
+});
 
 test('interrupted chunk and lost ready write resume same job without exposing partials', async () => {
   const f = fixture();
