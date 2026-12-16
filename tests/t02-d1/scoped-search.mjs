@@ -92,6 +92,14 @@ try {
     assert.equal((await duplicate.json()).error_code,'RESOURCE_ALREADY_EXISTS');
     assert.deepEqual(await snapshot(),[1,1,1,1,1]);
     assert.deepEqual(await pending(),original);
+    // Concurrent repeated creates must not duplicate the committed event or
+    // replace the delivery's original subscription revision.
+    const concurrent = await Promise.all([create(name),create(name),create(name)]);
+    assert.deepEqual(concurrent.map(response => response.status),[400,400,400]);
+    for (const response of concurrent)
+      assert.equal((await response.json()).error_code,'RESOURCE_ALREADY_EXISTS');
+    assert.deepEqual(await snapshot(),[1,1,1,1,1]);
+    assert.deepEqual(await pending(),original);
     await publicSearch();
     assert.equal(await scopedHits(),1);
     // Losing only the read grant must hide the row even before revocation.
