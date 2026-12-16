@@ -51,3 +51,9 @@ must return 404. A conflicting model ID must return 400. Neither request
 may allocate a version. The [T02 SDK fixture](../t02/lineage.md) checks
 the successful path with a model it creates.
 No upstream webhook is registered. No transfer or sender is bound.
+
+## Gateway forwarding and SDK retries
+
+With `PYTHON` set to the pinned interpreter, run `node tests/t01/gateway-matrix.mjs > "$TMPDIR/matrix.json"` in a private scratch environment from the repository root. Run `node tests/t01/dispatch.mjs "$TMPDIR/matrix.json"` to compare every method, path, retry class and forwarding decision. Remove the private output after comparison. A forwarded entry must have guarded admission. The stub checks the forwarded body and header allowlist, interrupts one reply and requires caller-initiated recovery. Its success says nothing about the validity of the token in Core.
+
+Run `"$PYTHON" -B -m unittest discover -s tests/t01` in the MLflow 3.18.0 environment with telemetry disabled. The loopback origin checks identical attempts for six calls under a one-retry budget. HTTP 400 gets one attempt. On 503 the two reads, parameter write and tag write get two attempts. Both creates get one. This does not cover the other routes, default retry schedules or an interruption after a real commit.
