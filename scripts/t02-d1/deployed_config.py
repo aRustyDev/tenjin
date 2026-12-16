@@ -8,7 +8,7 @@ import runner
 
 def configurations(target, receipt):
     runner.check_receipt(target, receipt)
-    suffix = target['database_id'].replace('-', '')[:12]
+    suffix = target['database_id'].replace('-', '')
     core_name = 'tenjin-t02-core-' + suffix
     gateway_name = 'tenjin-t02-gateway-' + suffix
     common = {'account_id': target['account_id'], 'compatibility_date': '2026-12-06',

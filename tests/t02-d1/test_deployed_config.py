@@ -24,6 +24,7 @@ class DeploymentConfigTest(unittest.TestCase):
         for config in (core, gateway):
             self.assertFalse(config['workers_dev'])
             self.assertFalse(config['preview_urls'])
+            self.assertTrue(config['observability']['enabled'])
             self.assertTrue(config['observability']['traces']['enabled'])
             self.assertFalse({'r2_buckets', 'queues', 'routes', 'triggers'} & config.keys())
 
@@ -33,6 +34,13 @@ class DeploymentConfigTest(unittest.TestCase):
                 deployed.configurations(dict(self.target, **{key: True}), self.receipt)
         with self.assertRaises(ValueError):
             deployed.configurations(self.target, dict(self.receipt, uuid='22222222-2222-2222-2222-222222222222'))
+
+    def test_names_use_full_database_identity(self):
+        other_id = '11111111-1111-2222-2222-222222222222'
+        core, gateway = deployed.configurations(self.target, self.receipt)
+        other_core, other_gateway = deployed.configurations(dict(self.target, database_id=other_id), dict(self.receipt, uuid=other_id))
+        self.assertNotEqual(core['name'], other_core['name'])
+        self.assertNotEqual(gateway['name'], other_gateway['name'])
 
 
 if __name__ == '__main__':
