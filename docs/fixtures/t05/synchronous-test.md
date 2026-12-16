@@ -1,0 +1,5 @@
+# Local synchronous webhook test
+
+Run `/path/to/pinned/python -B -m unittest discover -s fixtures/t05 -p 'test*.py'` with loopback sockets enabled. The synthetic SDK-admin boundary compares fixture credentials before delivery; it is not the Gateway, Access, an HTTP MLflow endpoint, or production authorization. Only explicit IPv4 loopback HTTP destinations are accepted.
+
+The local test returns the MLflow 3.18 test-result fields. Captured pinned-server success results cover signed and unsigned subscriptions; the pinned delivery implementation defines success as HTTP status below 400 and returns the response body, including for 503. Local checks exercise these mappings, signatures, rejection before delivery, and an ambiguous timeout after one receiver effect with no automatic retry. Network failure text is deliberately synthetic and does not reproduce upstream exception details. This is not a stock SDK end-to-end or hosted transport qualification; HTTPS destination approval, real authentication, persistence, hosted delivery, R2, and full upstream error serialization remain untested.

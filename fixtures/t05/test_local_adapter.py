@@ -142,14 +142,33 @@ class LocalAdapterTests(unittest.TestCase):
             transport.attempt(one)
             self.assertEqual(transport.deliveries[one]['outcome'], 'suppressed')
             with self.assertRaises(PermissionError):
-                synchronous_test(first.url, EVENT, 123, None, False)
+                synchronous_test(first.url, EVENT, 123, None, "wrong", "fixture-token")
             self.assertEqual(first.attempts, [])
             with self.assertRaises(ValueError):
                 send_loopback('http://example.com/', b'{}', {})
 
+    def test_sync_pinned_result_and_signature_modes(self):
+        capture = json.loads((Path(__file__).resolve().parents[2] / 'docs/fixtures/p01/oracle.json').read_text())
+        with receiver_pair(['success', 'reject'], ['success']) as (first, second):
+            for name, receiver, key in [('signed', first, 'fixture-secret'), ('unsigned', second, None)]:
+                result = synchronous_test(receiver.url, EVENT, 123, key, 'fixture-token', 'fixture-token')
+                for field in ('success', 'response_status', 'error_message'):
+                    self.assertEqual(result[field], capture[name + '_test'][field])
+                self.assertEqual(result['response_body'], '{}')
+                self.assertEqual(len(receiver.attempts), 1)
+            self.assertTrue(verify_signature(first.attempts[0]['body'], first.attempts[0]['headers'], 'fixture-secret'))
+            self.assertNotIn('X-MLflow-Signature', second.attempts[0]['headers'])
+            failed = synchronous_test(first.url, EVENT, 123, None, 'fixture-token', 'fixture-token')
+            self.assertEqual(failed, {'success': False, 'response_status': 503,
+                                      'response_body': '{}', 'error_message': None})
+            self.assertEqual(len(first.attempts), 2)
+
     def test_sync_timeout_never_resends(self):
         with receiver_pair(['timeout']) as (first, _):
-            self.assertIsNone(synchronous_test(first.url, EVENT, 123, None, True))
+            result = synchronous_test(first.url, EVENT, 123, None, 'fixture-token', 'fixture-token')
+            self.assertFalse(result['success'])
+            self.assertIsNone(result['response_status'])
+            self.assertTrue(result['error_message'].startswith('Failed to test webhook:'))
             self.assertEqual(len(first.attempts), 1)
             self.assertEqual(len(first.effects), 1)
 

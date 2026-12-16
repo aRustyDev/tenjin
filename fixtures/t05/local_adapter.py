@@ -27,7 +27,7 @@ def headers_for(body, delivery_id, timestamp, key=None):
     return headers
 
 
-def send_loopback(url, body, headers, timeout=0.2):
+def send_loopback(url, body, headers, timeout=0.2, *, details=False):
     target = urlsplit(url)
     if target.scheme != 'http' or target.hostname != '127.0.0.1' or not target.port or target.username or target.password or target.query or target.fragment:
         raise ValueError('fixture permits only explicit IPv4 loopback HTTP')
@@ -35,8 +35,8 @@ def send_loopback(url, body, headers, timeout=0.2):
     try:
         conn.request('POST', target.path or '/', body=body, headers=headers)
         response = conn.getresponse()
-        response.read()
-        return response.status
+        response_body = response.read().decode("utf-8", errors="replace")
+        return (response.status, response_body) if details else response.status
     except (OSError, socket.timeout, http.client.HTTPException):
         return None
     finally:
@@ -176,10 +176,17 @@ class LocalTransport:
         return self.replays[key]
 
 
-def synchronous_test(url, event, timestamp, key, authorized):
-    if not authorized:
+def synchronous_test(url, event, timestamp, key, credential, expected_credential):
+    """Synthetic SDK-admin boundary; credentials are fixture values only."""
+    if not credential or not expected_credential or not hmac.compare_digest(credential, expected_credential):
         raise PermissionError('test denied')
     identifier = str(uuid.uuid4())
     body = wire_body(event)
-    # An ambiguous timeout is returned to the caller and is never resent.
-    return send_loopback(url, body, headers_for(body, identifier, timestamp, key))
+    # A timeout may follow a receiver side effect; never resend automatically.
+    response = send_loopback(url, body, headers_for(body, identifier, timestamp, key), details=True)
+    if response is None:
+        return {'success': False, 'response_status': None, 'response_body': None,
+                'error_message': 'Failed to test webhook: local delivery failed'}
+    status, response_body = response
+    return {'success': status < 400, 'response_status': status, 'response_body': response_body,
+            'error_message': None}
