@@ -40,7 +40,7 @@ export async function startStorage() {
     if (request.method === 'GET' && pieces[0] === 'object' && pieces.length === 2) {
       const data = objects.get(pieces[1]);
       if (!data) { response.writeHead(404).end(); return; }
-      response.writeHead(200, { 'content-length': data.length }).end(data); return;
+      response.writeHead(200, { 'content-length': data.length, 'content-disposition': 'attachment' }).end(data); return;
     }
     response.writeHead(404).end();
   });
