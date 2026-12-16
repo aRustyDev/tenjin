@@ -1,0 +1,10 @@
+{
+  "fresh": [
+    "workers/core/schema.sql",
+    "workers/core/tracking.sql",
+    "workers/core/artifacts.sql",
+    "workers/core/registry.sql",
+    "workers/core/migrations/0004_local_transactions.sql"
+  ],
+  "lineage": ["workers/core/migrations/0005_lineage.sql"]
+}

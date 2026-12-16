@@ -1,0 +1,34 @@
+# T02 isolated D1 preparation
+
+This preparation provides a dedicated database definition and an **offline** migration rehearsal. It has not provisioned or accessed a hosted database. `preflight.py` uses in-memory SQLite, not D1, and its passes do not establish hosted D1 behavior. The lineage branch supplies `0005_lineage.sql` separately.
+
+Run from the repository root:
+
+```sh
+python3 -B -m unittest discover -s tests/t02-d1 -v
+python3 -B scripts/t02-d1/preflight.py
+python3 -B scripts/t02-d1/preflight.py --lineage
+cd infra/t02-d1
+tofu init -backend=false
+tofu validate
+tofu fmt -check
+```
+
+The last preflight requires the lineage migration and fails closed while it is absent. The fresh-schema manifest intentionally does not apply `0002` or `0003`: the current artifact schema already includes those columns and index. These scripts do not accept tokens or connect to Cloudflare. All data is synthetic and in memory.
+
+Before a hosted run, identify the account, unique `tenjin-t02-qual-*` name and database ID, exact candidate commit and migration hashes. Independently inspect the account inventory to ensure the chosen name and ID identify the dedicated database. Record a bounded time window, cleanup owner and spend budget after checking the current account plan and usage. Cloudflare charges depend on D1 rows read, rows written, storage and the number of databases. Local remote bindings can also consume remote service usage. See [D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/).
+
+Use a dedicated, short-lived Cloudflare token limited to the target account with D1 Edit for creation, schema, reads, writes and deletion. Provisioning and operating remote Workers bindings may require additional Workers permissions. Verify the effective grant against the selected runner and account before use. Keep tokens in an approved secret store, never configuration, plans, evidence or source control. A separately scoped verifier needs D1 Read to inspect database existence. Record credential references and expiration, without values. The OpenTofu S3 backend must be separately provisioned with encryption, restricted access, locking and a distinct state key. Do not commit backend credentials, state, plan files or tfvars.
+
+`runner.py` prepares local Wrangler configurations from a nonsecret target JSON and a D1 info response. It checks the name and UUID and emits only a D1 binding and an internal Gateway-to-Core binding. It does not contact Cloudflare or start a Worker. Obtain the JSON with `wrangler d1 info <name> --json`, using the approved account context, and save the output privately. The info response does not attest the account, so separately verify the account context and inventory. The configuration is a JSON object with `account_id`, `database_name`, `database_id`, `webhooks_enabled` and `r2_enabled`, with the last two set to false. Then run:
+
+```sh
+python3 -B scripts/t02-d1/runner.py --config /private/path/target.json --d1-info /private/path/d1-info.json --output-directory /private/path/new-runner-directory
+wrangler dev --config /private/path/new-runner-directory/gateway.json --config /private/path/new-runner-directory/core.json
+```
+
+The second command starts a local Worker session with a remote D1 binding and may create a remote proxy and incur charges. It must only be run during the approved qualification. It has not been executed for this preparation. For offline testing set the generated D1 binding's `remote` field to false. Wrangler displayed it as remote even with `--local` while `remote` was true. The D1 info receipt is an input, not authenticated proof, so verify its source and age before use. The config builder does not provision or seed the database. Bootstrap credentials, schema initialization on remote D1, execution of the transaction witness against the generated runner, and end-to-end teardown remain to be implemented and qualified before a hosted run.
+
+Compare the OpenTofu plan and provider account against the approved inventory. Apply only after scope, grants and budget are confirmed. Apply the manifest in order to a fresh database, then run the same source, index, audit and outbox atomicity, concurrency, failure and SDK lineage cases through the actual Worker binding. Record hashes, candidate, environment and redacted counts. Handle an interrupted write as ambiguous until readback establishes the committed state.
+
+At teardown stop the local runner, revoke fixture identities and the temporary Cloudflare token, destroy the dedicated database with the reviewed OpenTofu state, and independently confirm its ID is absent and the credentials no longer work. Confirm no Worker, Queue, webhook receiver, delivery destination or R2 binding was deployed. Retain redacted receipts under the agreed evidence custody policy and remove temporary local configuration and any transient state copies. If the database cannot be destroyed, report the remaining resource and owner and retry without widening scope.
