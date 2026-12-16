@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {runExport, downloadExport} from '../../workers/export/local-workflow.mjs';
+import {localJobs} from './state-fixture.mjs';
 
 function fixture() {
   const records = new Map();
@@ -51,4 +52,13 @@ test('revocation between pages holds output and prevents ready', async () => {
   assert.equal(f.requests(), 1);
   assert.equal(f.readyCount(), 0);
   await assert.rejects(downloadExport('job-1', 'owner', f), /unavailable/);
+});
+
+test('duplicate admission resolves the original job and conflicting reuse is denied', () => {
+  const state = localJobs();
+  const input = {principal:'owner', requestId:'request-1', bounds:{upper:3}, fields:['id'], maxPages:4};
+  const first = state.admit(input);
+  assert.equal(state.admit({...input}).id, first.id);
+  assert.throws(() => state.admit({...input, fields:['other']}), /conflict/);
+  assert.notEqual(state.admit({...input, principal:'other'}).id, first.id);
 });
