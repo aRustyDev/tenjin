@@ -1,16 +1,22 @@
 // T06 preparation. The caller provides private state, read and object interfaces.
 // This module has no deployed handler or Cloudflare bindings.
 const encoder = new TextEncoder();
+export const MAX_OBJECT_BYTES = 1024 * 1024;
+function bounded(bytes) {
+  if (bytes !== null && bytes.byteLength > MAX_OBJECT_BYTES) throw Error('export object too large');
+  return bytes;
+}
 async function digest(bytes) {
   return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), b => b.toString(16).padStart(2, '0')).join('');
 }
 async function storeImmutable(objects, key, bytes) {
+  bounded(bytes);
   await objects.putIfAbsent(key, bytes);
-  const existing = await objects.get(key);
+  const existing = bounded(await objects.get(key));
   if (existing === null || await digest(existing) !== await digest(bytes)) throw Error('immutable object mismatch');
 }
 async function verify(objects, item) {
-  const bytes = await objects.get(item.key);
+  const bytes = bounded(await objects.get(item.key));
   if (bytes === null || bytes.byteLength !== item.size || await digest(bytes) !== item.digest) throw Error('object verification failed');
   return bytes;
 }
@@ -31,7 +37,7 @@ export async function runExport(jobId, {state, reader, objects, claim, clock}, h
     await assertClaim();
     const saved = await state.getChunk(jobId, ordinal);
     const key = saved?.key ?? `${jobId}/attempts/${claim.fence}/chunks/${ordinal}`;
-    let envelope = saved ? await verify(objects, saved) : await objects.get(key);
+    let envelope = saved ? await verify(objects, saved) : bounded(await objects.get(key));
     let item;
     if (envelope === null) {
       // The reader also checks current initiating authority for each new page.
@@ -41,9 +47,9 @@ export async function runExport(jobId, {state, reader, objects, claim, clock}, h
       await hooks.beforeChunkPut?.(ordinal);
       await assertClaim();
       await hooks.afterClaimBeforePut?.(ordinal);
-      await objects.putIfAbsent(key, encoder.encode(JSON.stringify(chunk)));
+      await objects.putIfAbsent(key, bounded(encoder.encode(JSON.stringify(chunk))));
       await hooks.afterChunkPut?.(ordinal);
-      envelope = await objects.get(key);
+      envelope = bounded(await objects.get(key));
     }
     if (envelope === null) throw Error('chunk missing');
     let chunk;
@@ -98,9 +104,14 @@ export async function streamExport(jobId, actor, {state, reader, objects}) {
   const job = await state.get(jobId);
   if (!job || job.status !== 'ready') throw Error('export unavailable');
   await reader.authorize(job, actor);
-  const manifest = JSON.parse(new TextDecoder().decode(await verify(objects, job.manifest)));
+  const manifestBytes = await verify(objects, job.manifest);
+  await reader.authorize(job, actor);
+  const manifest = JSON.parse(new TextDecoder().decode(manifestBytes));
   if (manifest.jobId !== jobId || manifest.version !== 1 || !Array.isArray(manifest.chunks)) throw Error('invalid manifest');
-  for (const item of manifest.chunks) await verify(objects, item);
+  for (const item of manifest.chunks) {
+    await verify(objects, item);
+    await reader.authorize(job, actor);
+  }
   await reader.authorize(job, actor);
   let index = 0, emitted = false, opened = false;
   return new ReadableStream({
@@ -110,6 +121,7 @@ export async function streamExport(jobId, actor, {state, reader, objects}) {
         if (!opened) { opened = true; controller.enqueue(encoder.encode('[')); return; }
         while (index < manifest.chunks.length) {
           const bytes = await verify(objects, manifest.chunks[index++]);
+          await reader.authorize(job, actor);
           const envelope = JSON.parse(new TextDecoder().decode(bytes));
           if (!Array.isArray(envelope.rows)) throw Error('invalid chunk');
           if (!envelope.rows.length) continue;

@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {runExport, downloadExport, streamExport} from '../../workers/export/local-workflow.mjs';
+import {runExport, downloadExport, streamExport, MAX_OBJECT_BYTES} from '../../workers/export/local-workflow.mjs';
 import {localJobs} from './state-fixture.mjs';
+import {r2Objects} from '../../workers/export/r2-objects.mjs';
 
 function fixture() {
   const records = new Map();
@@ -109,6 +110,41 @@ test('stream stops on revocation between chunks and rejects preexisting corrupti
   await runExport('job-1',g);
   g.records.set('job-1/attempts/1/chunks/1',new TextEncoder().encode('changed'));
   await assert.rejects(streamExport('job-1','owner',g),/object verification failed/);
+});
+
+test('stream emits no page when access is revoked during an object read', async () => {
+  const f = fixture();
+  await runExport('job-1', f);
+  const stream=await streamExport('job-1','owner',f);
+  const input=stream.getReader();
+  assert.equal(new TextDecoder().decode((await input.read()).value),'[');
+  let release, started;
+  const blocked=new Promise(resolve=>{release=resolve;});
+  const waiting=new Promise(resolve=>{started=resolve;});
+  const original=f.objects.get.bind(f.objects);
+  f.objects.get=async key=>{if(key.endsWith('/chunks/0')) {started();await blocked;} return original(key);};
+  const next=input.read();
+  await waiting;
+  f.revoke(); release();
+  await assert.rejects(next,/denied/);
+});
+
+test('oversized pages are not persisted and oversized existing objects are rejected', async () => {
+  const f=fixture();
+  f.reader.page=async()=>({rows:[{large:'x'.repeat(MAX_OBJECT_BYTES)}],next:null});
+  await assert.rejects(runExport('job-1',f),/export object too large/);
+  assert.equal(f.records.size,0);
+  assert.equal(f.readyCount(),0);
+  f.records.set('job-1/attempts/1/chunks/0',new Uint8Array(MAX_OBJECT_BYTES+1));
+  await assert.rejects(runExport('job-1',f),/export object too large/);
+});
+
+test('R2 adapter rejects oversized objects before consuming their bodies', async () => {
+  let cancelled=false, consumed=false;
+  const bucket={async get(){return {size:MAX_OBJECT_BYTES+1,body:{async cancel(){cancelled=true;}},async arrayBuffer(){consumed=true;}};}};
+  await assert.rejects(r2Objects(bucket).get('large'),/export object too large/);
+  assert.equal(cancelled,true);
+  assert.equal(consumed,false);
 });
 
 test('corruption at the ready boundary blocks publication', async () => {
