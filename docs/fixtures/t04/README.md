@@ -76,3 +76,14 @@ repository. These references are caller-resolved and carry no stock SDK
 compatibility claim. HTTPS references use its generic HTTP repository.
 Hugging Face paths therefore need separate client/provider qualification
 before making an SDK compatibility claim.
+
+## Joined local SDK profile witness
+
+The SDK abort fixture uses the shared synthetic report for both `model-weights`
+and `run-artifacts`. For each profile it injects a publication failure after
+storage completion, checks the SDK abort and private reconciliation, then uses
+the stock SDK to download and compare the report bytes. It uses disposable local
+D1, two loopback storage bindings and the profile column from migration 0006;
+it does not run the complete Registry migration or use hosted storage. The
+separate T03 browser fixture downloads the same report through local UI, Core
+and Transfer; it does not consume these recovered SDK generations.
