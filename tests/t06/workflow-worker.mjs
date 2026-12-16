@@ -1,4 +1,4 @@
-// Local-only Workflow fixture with synthetic read authorization and rows.
+// Local-only Workflow fixture with synthetic credentials and private Core.
 import {WorkflowEntrypoint} from 'cloudflare:workers';
 import {exportState} from '../../workers/core/export-state.mjs';
 import {runExport} from '../../workers/export/local-workflow.mjs';
@@ -8,7 +8,6 @@ import {privateExportReader} from '../../workers/export/private-access.mjs';
 export class ExportFixture extends WorkflowEntrypoint {
   async run(event, step) {
     const id=event.payload.jobId;
-    return step.do('recover export', {retries:{limit:2,delay:'1 second',backoff:'constant'}}, async () => {
       const ledger=exportState(this.env.DB);
       const clock=()=>Math.floor(Date.now()/1000);
       const existing=await ledger.get(id);
@@ -17,7 +16,8 @@ export class ExportFixture extends WorkflowEntrypoint {
       const acquired=existing?.claimOwner===owner && existing.claimExpires>clock() ? existing : await ledger.claim(id,owner,clock(),300);
       if (!acquired) throw Error('claim unavailable');
       const reader=privateExportReader(this.env.CORE,this.env.FIXTURE_BEARER);
-      const result=await runExport(id,{state:ledger,reader,objects:r2Objects(this.env.EXPORTS),claim:{owner,fence:acquired.fence},clock},{afterChunkPut:async () => {
+      const result=await runExport(id,{state:ledger,reader,objects:r2Objects(this.env.EXPORTS),claim:{owner,fence:acquired.fence},clock},{pageStep:(ordinal,fn)=>step.do(`export-page-${ordinal}`,{retries:{limit:2,delay:'1 second',backoff:'constant'}},fn),afterChunkPut:async (ordinal) => {
+        if (ordinal !== 1) return;
         const write=await this.env.DB.prepare('INSERT OR IGNORE INTO fixture_faults (job_id) VALUES (?)').bind(id).run();
         if (write.meta.changes === 1) {
           const revoke=await this.env.DB.prepare('SELECT job_id FROM fixture_revocations WHERE job_id=?').bind(id).first();
@@ -26,7 +26,6 @@ export class ExportFixture extends WorkflowEntrypoint {
         }
       }});
       return {jobId:result.jobId,status:result.status};
-    });
   }
 }
 

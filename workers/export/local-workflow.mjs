@@ -35,34 +35,47 @@ export async function runExport(jobId, {state, reader, objects, claim, clock}, h
     if (ordinal >= job.maxPages) throw Error('page limit exceeded');
     await reader.authorize(job);
     await assertClaim();
-    const saved = await state.getChunk(jobId, ordinal);
-    const key = saved?.key ?? `${jobId}/attempts/${claim.fence}/chunks/${ordinal}`;
-    let envelope = saved ? await verify(objects, saved) : bounded(await objects.get(key));
-    let item;
-    if (envelope === null) {
-      // The reader also checks current initiating authority for each new page.
-      const page = await reader.page(job, cursor);
-      const bytes = encoder.encode(JSON.stringify(page.rows));
-      const chunk = {version:1, jobId, fence:claim.fence, ordinal, bounds:job.bounds, fields:job.fields, cursor, next:page.next, rows:page.rows, rowsDigest:await digest(bytes)};
-      await hooks.beforeChunkPut?.(ordinal);
+    const doPage = async () => {
+      await reader.authorize(job);
       await assertClaim();
-      await hooks.afterClaimBeforePut?.(ordinal);
-      await objects.putIfAbsent(key, bounded(encoder.encode(JSON.stringify(chunk))));
-      await hooks.afterChunkPut?.(ordinal);
-      envelope = bounded(await objects.get(key));
-    }
-    if (envelope === null) throw Error('chunk missing');
-    let chunk;
-    try { chunk = JSON.parse(new TextDecoder().decode(envelope)); } catch { throw Error('object verification failed'); }
-    if (chunk.version !== 1 || chunk.jobId !== jobId || chunk.fence !== (saved?.fence ?? claim.fence) || chunk.ordinal !== ordinal ||
-        JSON.stringify(chunk.bounds) !== JSON.stringify(job.bounds) || JSON.stringify(chunk.fields) !== JSON.stringify(job.fields) ||
-        JSON.stringify(chunk.cursor) !== JSON.stringify(cursor) || !Array.isArray(chunk.rows) || !Object.hasOwn(chunk, 'next') ||
-        chunk.rowsDigest !== await digest(encoder.encode(JSON.stringify(chunk.rows)))) throw Error('object verification failed');
-    item = {key, fence:chunk.fence, cursor, size:envelope.byteLength, digest:await digest(envelope), count:chunk.rows.length, next:chunk.next};
-    await verify(objects, item);
+      const saved = await state.getChunk(jobId, ordinal);
+      const key = saved?.key ?? `${jobId}/attempts/${claim.fence}/chunks/${ordinal}`;
+      let envelope = saved ? await verify(objects, saved) : bounded(await objects.get(key));
+      let item;
+      if (envelope === null) {
+        // The reader also checks current initiating authority for each new page.
+        const page = await reader.page(job, cursor);
+        const bytes = encoder.encode(JSON.stringify(page.rows));
+        const chunk = {version:1, jobId, fence:claim.fence, ordinal, bounds:job.bounds, fields:job.fields, cursor, next:page.next, rows:page.rows, rowsDigest:await digest(bytes)};
+        await hooks.beforeChunkPut?.(ordinal);
+        await assertClaim();
+        await hooks.afterClaimBeforePut?.(ordinal);
+        await objects.putIfAbsent(key, bounded(encoder.encode(JSON.stringify(chunk))));
+        await hooks.afterChunkPut?.(ordinal);
+        envelope = bounded(await objects.get(key));
+      }
+      if (envelope === null) throw Error('chunk missing');
+      let chunk;
+      try { chunk = JSON.parse(new TextDecoder().decode(envelope)); } catch { throw Error('object verification failed'); }
+      if (chunk.version !== 1 || chunk.jobId !== jobId || chunk.fence !== (saved?.fence ?? claim.fence) || chunk.ordinal !== ordinal ||
+          JSON.stringify(chunk.bounds) !== JSON.stringify(job.bounds) || JSON.stringify(chunk.fields) !== JSON.stringify(job.fields) ||
+          JSON.stringify(chunk.cursor) !== JSON.stringify(cursor) || !Array.isArray(chunk.rows) || !Object.hasOwn(chunk, 'next') ||
+          chunk.rowsDigest !== await digest(encoder.encode(JSON.stringify(chunk.rows)))) throw Error('object verification failed');
+      item = {key, fence:chunk.fence, cursor, size:envelope.byteLength, digest:await digest(envelope), count:chunk.rows.length, next:chunk.next};
+      await verify(objects, item);
+      await assertClaim();
+      if (saved && JSON.stringify(saved) !== JSON.stringify(item)) throw Error('chunk receipt mismatch');
+      if (!saved) await state.commitChunk(jobId,ordinal,item,claim.owner,claim.fence,clock());
+      return item;
+    };
+    const item = hooks.pageStep ? await hooks.pageStep(ordinal, doPage) : await doPage();
+    // A cached Workflow checkpoint is a hint, not authority. Recheck current
+    // access, lease, committed receipt and exact object before using it.
+    await reader.authorize(job);
     await assertClaim();
-    if (saved && JSON.stringify(saved) !== JSON.stringify(item)) throw Error('chunk receipt mismatch');
-    if (!saved) await state.commitChunk(jobId,ordinal,item,claim.owner,claim.fence,clock());
+    const confirmed = await state.getChunk(jobId, ordinal);
+    if (!confirmed || JSON.stringify(confirmed)!==JSON.stringify(item) || JSON.stringify(item.cursor)!==JSON.stringify(cursor)) throw Error('chunk receipt mismatch');
+    await verify(objects, item);
     chunks.push(item);
     await hooks.afterChunk?.(ordinal);
     cursor = item.next;

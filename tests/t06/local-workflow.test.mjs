@@ -38,6 +38,29 @@ test('lost chunk acknowledgment reuses the committed page after source changes',
   assert.deepEqual(JSON.parse(new TextDecoder().decode((await downloadExport('job-1', 'owner', f))[0])), [{id:1},{id:2}]);
 });
 
+test('cached page checkpoint is reauthorized and verified before resume', async () => {
+  const f=fixture(), checkpoints=new Map();
+  let executions=0;
+  const pageStep=async (ordinal,fn)=>{
+    if (checkpoints.has(ordinal)) return checkpoints.get(ordinal);
+    executions++;
+    const item=await fn(); checkpoints.set(ordinal,item); return item;
+  };
+  await assert.rejects(runExport('job-1',f,{pageStep,afterChunk(ordinal){if (ordinal===0) throw Error('restart');}}),/restart/);
+  assert.equal(executions,1);
+  assert.equal(JSON.stringify(checkpoints.get(0)).includes('rows'),false);
+  f.changeFirstPage();
+  await runExport('job-1',f,{pageStep});
+  assert.equal(executions,2);
+  assert.equal(f.requests(),2);
+  assert.deepEqual(JSON.parse(new TextDecoder().decode((await downloadExport('job-1','owner',f))[0])),[{id:1},{id:2}]);
+  const g=fixture(), cached=new Map();
+  const cachedStep=async(ordinal,fn)=>{if(!cached.has(ordinal))cached.set(ordinal,await fn());return cached.get(ordinal);};
+  await assert.rejects(runExport('job-1',g,{pageStep:cachedStep,afterChunk(){throw Error('restart');}}),/restart/);
+  g.revoke();
+  await assert.rejects(runExport('job-1',g,{pageStep:cachedStep}),/denied/);
+});
+
 test('competing writers adopt the first committed chunk', async () => {
   const f = fixture();
   let entrants = 0, release;

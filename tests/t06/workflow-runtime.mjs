@@ -31,7 +31,8 @@ try {
   const digest=createHash('sha256').update(token).digest('hex');
   await db.prepare('INSERT INTO credentials VALUES (?,?,0,?)').bind('owner',digest,Math.floor(Date.now()/1000)+300).run();
   await db.prepare("INSERT INTO permissions VALUES ('owner','one','read'),('owner','one','export')").run();
-  await db.prepare("INSERT INTO runs VALUES ('allowed-a','one','private-a',1,'A'),('neighbor','other','secret',2,'B'),('allowed-b','one','private-b',3,'C')").run();
+  await db.prepare("WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<101) INSERT INTO runs SELECT 'allowed-'||n,'one','private',n,'A' FROM ids").run();
+  await db.prepare("INSERT INTO runs VALUES ('neighbor','other','secret',102,'B')").run();
   const ledger=exportState(db);
   const core=await mf.getWorker('core');
   const admission=await core.fetch(new Request('https://core.internal/internal/export/admit',{method:'POST',headers:{authorization:`Bearer ${token}`,'content-type':'application/json'},body:JSON.stringify({requestId:'one',bounds:{experimentIds:['one']},fields:['id'],maxPages:3})}));
@@ -53,7 +54,9 @@ try {
   assert.ok(await db.prepare('SELECT job_id FROM fixture_faults WHERE job_id=?').bind(job.id).first());
   const objects=r2Objects(await mf.getR2Bucket('EXPORTS','t06-workflow'));
   const reader=privateExportReader(core,`Bearer ${token}`);
-  assert.deepEqual(await new Response(await streamExport(job.id,`Bearer ${token}`,{state:ledger,reader,objects})).json(),[{id:'allowed-a'},{id:'allowed-b'}]);
+  assert.deepEqual(await new Response(await streamExport(job.id,`Bearer ${token}`,{state:ledger,reader,objects})).json(),Array.from({length:101},(_,i)=>({id:`allowed-${i+1}`})));
+  assert.equal((await ledger.getChunk(job.id,0)).count,100);
+  assert.equal((await ledger.getChunk(job.id,1)).count,1);
   await assert.rejects(streamExport(job.id,'Bearer fixture-neighbor-token-1234',{state:ledger,reader,objects}),/denied/);
   await db.prepare("DELETE FROM permissions WHERE credential_id='owner' AND action='read'").run();
   await assert.rejects(streamExport(job.id,`Bearer ${token}`,{state:ledger,reader,objects}),/denied/);
@@ -71,6 +74,6 @@ try {
   }
   assert.equal(deniedStatus.status,'errored',JSON.stringify(deniedStatus));
   assert.notEqual((await ledger.get(deniedJob.id)).status,'ready');
-  assert.equal((await db.prepare('SELECT count(*) AS n FROM export_chunks WHERE job_id=?').bind(deniedJob.id).first()).n,0);
+  assert.equal((await db.prepare('SELECT count(*) AS n FROM export_chunks WHERE job_id=?').bind(deniedJob.id).first()).n,1);
   console.log('PASS local Workflow scoped Core read, duplicate start, lost-ack retry and in-flight revocation');
 } finally {await mf?.dispose(); await rm(directory,{recursive:true,force:true});}
