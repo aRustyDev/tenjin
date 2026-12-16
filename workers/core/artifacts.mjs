@@ -57,6 +57,11 @@ async function invoke(env, identity, action, resource, operation) {
     headers: { 'content-type': 'application/json' }, body: JSON.stringify({ grant, action, resource, operation }) }));
 }
 
+// Existing generations created before the migration retain the legacy binding.
+function profileFor(row) {
+  return row.storage_profile ? { profile: row.storage_profile } : {};
+}
+
 function listing(rows, path) {
   const prefix = path ? path.replace(/\/$/, '') + '/' : '';
   const files = new Map();
@@ -95,10 +100,10 @@ async function pinnedArtifact(env, digest, action, decoded) {
     const rows = await env.DB.prepare(`SELECT f.path, u.size ${files} ORDER BY f.path`).bind(...args).all();
     return listing(rows.results, path);
   }
-  const row = await env.DB.prepare(`SELECT u.object_key ${files} AND f.path=?`).bind(...args, path).first();
+  const row = await env.DB.prepare(`SELECT u.* ${files} AND f.path=?`).bind(...args, path).first();
   if (!row) return error(404, 'RESOURCE_DOES_NOT_EXIST', 'Artifact not found');
   const response = await invoke(env, { ...identity, digest, role: 'read', model }, 'download',
-    `registry/${model}/${version}/${path}`, { key: row.object_key });
+    `registry/${model}/${version}/${path}`, { key: row.object_key, ...profileFor(row) });
   if (response.status === 403) return denied();
   return response.ok ? Response.json(await response.json()) : unavailable();
 }
@@ -157,12 +162,22 @@ export async function artifactRequest(request, env, digest) {
   if (action === 'create') {
     const uploadId = crypto.randomUUID();
     const key = `generations/${crypto.randomUUID()}`;
-    const inserted = await env.DB.prepare(`INSERT INTO artifact_uploads(upload_id, experiment_id, run_id, path, object_key, num_parts, state)
-      SELECT ?, ?, ?, ?, ?, ?, 'reserved' WHERE ${permission} AND EXISTS (SELECT 1 FROM runs WHERE run_id = ? AND experiment_id = ?)`)
-      .bind(uploadId, target.experiment, target.run, target.path, key, input.num_parts,
+    // Enable only with the migration and both bindings configured. Classification
+    // is derived from Core's authorized catalog, never from client input.
+    let profile;
+    if (env.PROFILE_ROUTING === '1') {
+      const model = await env.DB.prepare(`SELECT model_id FROM logged_models
+        WHERE source_run_id=? AND experiment_id=? AND
+          (directory=? OR substr(?,1,length(directory)+1)=directory || '/') LIMIT 1`)
+        .bind(target.run, target.experiment, target.path, target.path).first();
+      profile = model ? 'model-weights' : 'run-artifacts';
+    }
+    const inserted = await env.DB.prepare(`INSERT INTO artifact_uploads(upload_id, experiment_id, run_id, path, object_key, num_parts, state${profile ? ', storage_profile' : ''})
+      SELECT ?, ?, ?, ?, ?, ?, 'reserved'${profile ? ', ?' : ''} WHERE ${permission} AND EXISTS (SELECT 1 FROM runs WHERE run_id = ? AND experiment_id = ?)`)
+      .bind(uploadId, target.experiment, target.run, target.path, key, input.num_parts, ...(profile ? [profile] : []),
         digest, now, target.experiment, 'upload', target.run, target.experiment).run();
     if (!inserted.meta.changes) return denied();
-    const initialized = await invoke(env, identity, 'create', resource, { uploadId, key, numParts: input.num_parts, writeId: uploadId });
+    const initialized = await invoke(env, identity, 'create', resource, { uploadId, key, numParts: input.num_parts, writeId: uploadId, ...(profile ? { profile } : {}) });
     if (!initialized.ok) return unavailable();
     const created = await initialized.json();
     if (typeof created.providerUploadId !== 'string' || !created.providerUploadId) return unavailable();
@@ -171,16 +186,16 @@ export async function artifactRequest(request, env, digest) {
       WHERE upload_id = ? AND state = 'reserved' AND ${permission}`)
       .bind(created.providerUploadId, admitted + uploadLifetimeSeconds, uploadId, digest, admitted, target.experiment, 'upload').run();
     if (!marked.meta.changes) return denied();
-    const issued = await invoke(env, identity, 'issue', resource, { uploadId, providerUploadId: created.providerUploadId, key, numParts: input.num_parts });
+    const issued = await invoke(env, identity, 'issue', resource, { uploadId, providerUploadId: created.providerUploadId, key, numParts: input.num_parts, ...(profile ? { profile } : {}) });
     if (!issued.ok) return unavailable();
     const result = await issued.json();
     return Response.json({ upload_id: uploadId, credentials: result.credentials });
   }
   if (action === 'download') {
-    const row = await env.DB.prepare(`SELECT object_key, size FROM artifact_uploads WHERE experiment_id = ? AND run_id = ? AND path = ? AND state = 'available' AND ${permission} ORDER BY rowid DESC LIMIT 1`)
+    const row = await env.DB.prepare(`SELECT * FROM artifact_uploads WHERE experiment_id = ? AND run_id = ? AND path = ? AND state = 'available' AND ${permission} ORDER BY rowid DESC LIMIT 1`)
       .bind(target.experiment, target.run, target.path, digest, Math.floor(Date.now() / 1000), target.experiment, role).first();
     if (!row) return error(404, 'RESOURCE_DOES_NOT_EXIST', 'Artifact not found');
-    const response = await invoke(env, identity, 'download', resource, { key: row.object_key });
+    const response = await invoke(env, identity, 'download', resource, { key: row.object_key, ...profileFor(row) });
     if (!response.ok) return unavailable();
     // The local byte fixture does not implement ranged GET. An absent size makes
     // the pinned SDK use its direct, non-ranged download path.
@@ -215,13 +230,13 @@ async function finishUpload(env, identity, row, action, parts, expiry = false) {
       identity.experiment, identity.run, identity.digest, now, identity.experiment, 'upload', ...(expiry ? [now] : [])).run();
   if (!acquired.meta.changes) return error(409, 'INVALID_STATE', 'Upload is not available');
   const resource = `${identity.experiment}/${identity.run}/${row.path}`;
-  const response = await invoke(env, identity, action, resource, { uploadId: row.upload_id, providerUploadId: row.provider_upload_id, key: row.object_key, ...(parts ? { parts } : {}) });
+  const response = await invoke(env, identity, action, resource, { uploadId: row.upload_id, providerUploadId: row.provider_upload_id, key: row.object_key, ...profileFor(row), ...(parts ? { parts } : {}) });
   if (!response.ok) return unavailable();
   const result = await response.json();
   if (action === 'abort' && (response.status !== 200 || !result || typeof result !== 'object' ||
       Array.isArray(result) || Object.keys(result).length !== 0)) return unavailable();
   if (action === 'complete') {
-    const verification = await invoke(env, identity, 'inspect', resource, { uploadId: row.upload_id, providerUploadId: row.provider_upload_id, key: row.object_key });
+    const verification = await invoke(env, identity, 'inspect', resource, { uploadId: row.upload_id, providerUploadId: row.provider_upload_id, key: row.object_key, ...profileFor(row) });
     if (!verification.ok) return unavailable();
     const observed = await verification.json();
     if (observed.state !== 'complete' || observed.writeId !== row.upload_id || !Number.isSafeInteger(observed.size) || observed.size < 0 || observed.size !== result.size) return unavailable();
@@ -277,7 +292,7 @@ export async function reconcileUpload(env, identity, uploadId) {
   if (!claimed.meta.changes) return error(409, 'INVALID_STATE', 'Upload claim unavailable');
   const fence = row.claim_fence + 1;
   const resource = `${row.experiment_id}/${row.run_id}/${row.path}`;
-  const response = await invoke(env, identity, 'inspect', resource, { uploadId, providerUploadId: row.provider_upload_id, key: row.object_key });
+  const response = await invoke(env, identity, 'inspect', resource, { uploadId, providerUploadId: row.provider_upload_id, key: row.object_key, ...profileFor(row) });
   if (!response.ok) return unavailable();
   const observed = await response.json();
   if (observed.state !== 'complete' || observed.writeId !== uploadId || !Number.isSafeInteger(observed.size) || observed.size < 0) {

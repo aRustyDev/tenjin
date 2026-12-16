@@ -20,3 +20,24 @@ persist or send profiles, so this does not establish end-to-end bucket routing.
 `node --test tests/t04/profile.test.mjs` also exercises a fixture-only validator
 for credential-free external references with a caller-provided scheme allowlist.
 The Registry still rejects these references and no external request is made.
+
+## Profiled generations and stock SDK recovery
+
+Migration `0006_storage_profiles.sql` adds a nullable profile to each upload.
+With `PROFILE_ROUTING=1`, Core derives the profile from the source run and its
+logged-model directory, persists it with the reservation, and includes it in
+every signed Transfer operation. Generations predating the migration retain the
+legacy binding. Enable the option only when the migration, lineage schema and
+both profile bindings are present. Missing dependencies fail closed.
+
+Run `node --test tests/t04/profile.test.mjs tests/t04/publication-recovery.test.mjs tests/t04/r2-attachment.test.mjs`
+after `npm ci`, and run `MINIFLARE_MODULE=/path/to/miniflare/dist/src/index.js P07_PYTHON=/path/to/pinned-python node tests/t04/sdk-abort.mjs`.
+The latter starts disposable local Workers and D1, injects a catalog publication
+failure after storage completes, verifies the actual MLflow SDK attempts abort,
+and reconciles one available generation. The download presigner test inspects
+the requested attachment disposition offline. Neither test uses live R2.
+
+This is partial T04 evidence. External URI Registry admission, a purge claim
+that excludes new source pins, a browser download using the shared report, and
+hosted R2 and observability evidence remain open. The profiles test uses
+synthetic local storage, and the SDK test uses the legacy local binding.
