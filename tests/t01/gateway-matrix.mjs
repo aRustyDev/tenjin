@@ -1,7 +1,9 @@
 // Local Gateway admission across the contract, plus real Core error comparisons.
 // Only synthetic requests to Miniflare are allowed. No artifact or delivery binding.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import gateway from '../../workers/gateway/index.mjs';
@@ -94,6 +96,60 @@ try {
     assert.equal((await db.prepare('SELECT count(*) AS n FROM '+table).first()).n,1);
   }
   assert.equal(evidence.flatMap(row=>row.comparedErrors).length,3);
+  // Lose the first successful reply only after the real Core write. The
+  // stock client must replay identical bytes and leave one value per key.
+  const seen = new Map();
+  const paths = ['runs/log-parameter','runs/set-tag'].map(s => '/api/2.0/mlflow/' + s);
+  async function assertCommitted(table) {
+    const rows = await db.prepare(`SELECT value FROM ${table} WHERE run_id=? AND key=?`)
+      .bind(run_id,'lost-reply').all();
+    assert.deepEqual(rows.results,[{value:'accepted'}]);
+  }
+  const server = createServer(async (req, res) => {
+    try {
+      assert.equal(req.method,'POST');
+      assert.ok(paths.includes(req.url));
+      assert.equal(req.headers.authorization,'Bearer '+token);
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const raw = Buffer.concat(chunks);
+      const previous = seen.get(req.url);
+      if (previous) assert.deepEqual(raw,previous.raw);
+      const saved = await api.fetch(new Request('http://localhost'+req.url,{
+        method:'POST', headers:{authorization:req.headers.authorization,'content-type':'application/json'},
+        body:raw,
+      }));
+      assert.equal(saved.status,200);
+      const body = await saved.text();
+      seen.set(req.url,{raw,count:(previous?.count ?? 0)+1});
+      if (!previous) {
+        await assertCommitted(req.url === paths[0] ? 'run_params' : 'run_tags');
+        return res.destroy();
+      }
+      res.writeHead(200,{'content-type':'application/json'});
+      res.end(body);
+    } catch {
+      res.writeHead(400);
+      res.end();
+    }
+  });
+  server.listen(0,'127.0.0.1');
+  try {
+    await once(server,'listening');
+    const child = spawn(process.env.PYTHON || 'python3',['-B','tests/t01/sdk_commit.py'],{
+      stdio:['pipe','ignore','ignore'],timeout:30000,
+      env:{PATH:process.env.PATH,NO_PROXY:'127.0.0.1',MLFLOW_ENABLE_TELEMETRY:'false',
+        MLFLOW_DISABLE_AGENT_HINT:'1',MLFLOW_HTTP_REQUEST_MAX_RETRIES:'1',
+        MLFLOW_HTTP_REQUEST_BACKOFF_FACTOR:'0',MLFLOW_HTTP_REQUEST_TIMEOUT:'3'}});
+    const done = once(child,'close');
+    child.stdin.end(JSON.stringify({port:server.address().port,token,run_id}));
+    assert.equal((await done)[0],0,'stock SDK committed-write recovery failed');
+    assert.deepEqual(paths.map(path => seen.get(path)?.count),[2,2]);
+    for (const table of ['run_params','run_tags']) await assertCommitted(table);
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
   // The lineage handler distinguishes an unknown model from a conflicting ID.
   // The T02 SDK fixture separately exercises a valid, allocated model.
   await db.prepare("INSERT INTO model_permissions VALUES ('fixture','model','write')").run();
