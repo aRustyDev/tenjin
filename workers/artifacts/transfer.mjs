@@ -16,9 +16,17 @@ export default {
     const operationHash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',
       new TextEncoder().encode(JSON.stringify(command.operation))))).map(byte => byte.toString(16).padStart(2, '0')).join('');
     if (!claims || claims.operationHash !== operationHash) return new Response(null, { status: 403 });
-    // The storage interface is controlled by the fixture, never a caller-supplied URL.
+    // Select only a configured binding. A profile is covered by operationHash,
+    // so it cannot be changed without a new Core-issued grant.
     try {
-      return await env.STORAGE.fetch(new Request('http://storage.internal/' + action, {
+      const profile = command.operation?.profile;
+      let storage;
+      if (profile === undefined) storage = env.STORAGE;
+      else if (profile === 'model-weights') storage = env.MODEL_WEIGHTS;
+      else if (profile === 'run-artifacts') storage = env.RUN_ARTIFACTS;
+      else return new Response(null, { status: 400 });
+      if (!storage) return new Response(null, { status: 503 });
+      return await storage.fetch(new Request('http://storage.internal/' + action, {
         method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify(command.operation),
       }));
