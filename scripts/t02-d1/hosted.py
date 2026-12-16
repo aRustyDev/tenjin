@@ -125,6 +125,7 @@ def witness(client):
     finally:
         client.query('DROP TRIGGER t02_inject_failure;')
     for query in ["SELECT count(*) AS n FROM registered_models WHERE name='t02-witness-rejected'",
+                  "SELECT count(*) AS n FROM registry_search WHERE registry_search MATCH '\"t02-witness-rejected\"'",
                   "SELECT count(*) AS n FROM registry_events WHERE json_extract(payload,'$.name')='t02-witness-rejected'",
                   "SELECT count(*) AS n FROM registry_audit WHERE name='t02-witness-rejected'"]:
         if client.query(query) != [{'n': 0}]:

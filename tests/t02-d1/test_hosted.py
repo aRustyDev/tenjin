@@ -52,6 +52,24 @@ class HostedTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             client.identity()
 
+    def test_orphaned_index_after_injected_failure_is_detected(self):
+        class BrokenIndexClient(FakeClient):
+            def query(self, sql):
+                try:
+                    return super().query(sql)
+                except hosted.InjectedFailure:
+                    self.db.execute("INSERT INTO registry_search(name,aliases) VALUES ('t02-witness-rejected','')")
+                    raise
+
+        client = BrokenIndexClient()
+        try:
+            hosted.bootstrap(client, False)
+            with self.assertRaisesRegex(ValueError, 'rollback verification failed'):
+                hosted.witness(client)
+            self.assertEqual(client.db.execute("SELECT count(*) FROM sqlite_master WHERE name='t02_inject_failure'").fetchone()[0], 0)
+        finally:
+            client.db.close()
+
     def test_trigger_is_one_statement(self):
         sql = 'CREATE TRIGGER t AFTER INSERT ON x BEGIN\n SELECT 1;\n SELECT 2;\nEND;\n'
         self.assertEqual(len(list(hosted.sql_statements(sql))), 1)
