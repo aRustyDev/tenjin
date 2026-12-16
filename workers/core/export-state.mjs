@@ -66,7 +66,13 @@ export function exportState(db) {
         return;
       }
       const intent = await this.getIntent(id,ordinal);
-      if (!intent || JSON.parse(intent).fence !== item.fence) throw Error('intent missing');
+      if (!intent) {
+        await this.assertClaim(id,owner,fence,now);
+        const committed = await this.getChunk(id,ordinal);
+        if (committed && JSON.stringify(committed) === JSON.stringify(item)) return;
+        throw Error(committed ? 'chunk receipt conflict' : 'intent missing');
+      }
+      if (JSON.parse(intent).fence !== item.fence) throw Error('intent missing');
       const json = JSON.stringify(item);
       const result = await db.prepare("INSERT OR IGNORE INTO export_chunks (job_id,ordinal,receipt_json) SELECT id,?,? FROM export_jobs WHERE id=? AND status='running' AND claim_owner=? AND fence=? AND claim_expires>?").bind(ordinal,json,id,owner,fence,now).run();
       if (result.meta.changes === 1) return;

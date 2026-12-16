@@ -255,3 +255,25 @@ test('concurrent page reader adopts receipt committed before its intent write', 
     assert.deepEqual(JSON.parse(new TextDecoder().decode(chunks[0])),[{id:'first'}]);
   } finally {sqlite.close();}
 });
+
+test('same-fence commit retries when another execution clears the intent', async () => {
+  const sqlite=new DatabaseSync(':memory:');
+  try {
+    sqlite.exec('CREATE TABLE runs(run_id TEXT PRIMARY KEY)'); seedAccess(sqlite);
+    for (const migration of ['0008_export_jobs.sql','0009_export_page_intents.sql']) sqlite.exec(readFileSync(new URL(`../../workers/core/migrations/${migration}`,import.meta.url),'utf8'));
+    const state=exportState(adapter(sqlite));
+    const job=await state.admit({principal:'owner',requestId:'commit-race',bounds:{experimentIds:['one']},fields:['id'],maxPages:1});
+    const claim=await state.claim(job.id,'worker',10,10);
+    await state.putIntent(job.id,0,JSON.stringify({fence:claim.fence}),'worker',claim.fence,11);
+    const receipt={fence:claim.fence,key:`${job.id}/attempts/${claim.fence}/chunks/0`};
+    let entered, release; const waiting=new Promise(resolve=>{entered=resolve;}), hold=new Promise(resolve=>{release=resolve;});
+    const original=state.getIntent.bind(state); let first=true;
+    state.getIntent=async (...args)=>{if(first){first=false;entered();await hold;}return original(...args);};
+    const slow=state.commitChunk(job.id,0,receipt,'worker',claim.fence,11);
+    await waiting;
+    await state.commitChunk(job.id,0,receipt,'worker',claim.fence,11);
+    release(); await slow;
+    assert.equal(await state.getIntent(job.id,0),null);
+    assert.deepEqual(await state.getChunk(job.id,0),receipt);
+  } finally {sqlite.close();}
+});
