@@ -4,6 +4,7 @@ import {fileURLToPath} from 'node:url';
 import {spawn} from 'node:child_process';
 import {startBinding} from '../../scripts/t02-d1/binding.mjs';
 import ui from '../../workers/ui/local-search.mjs';
+import {handleTracking} from '../../workers/core/tracking.mjs';
 
 const root=fileURLToPath(new URL('../..',import.meta.url));
 const read=path=>readFileSync(root+'/'+path,'utf8');
@@ -67,6 +68,21 @@ try {
   assert.equal((await db.prepare("SELECT value FROM run_tags WHERE run_id='a1' AND key='region'").first()).value,'north');
   assert.equal((await ui.fetch(mutation('session-csrf-token'),uiEnv)).status,200);
   data=await (await doSearch('q=south&tag_key=region&tag_value=south')).json();assert.deepEqual(data.runs.map(r=>r.run_id),['a1']);
+  for (let i=0;i<25;i++) await db.prepare('INSERT INTO runs VALUES (?,?,?,1,?)').bind('extra'+String(i).padStart(2,'0'),'a','user','extra'+i).run();
+  let queries=0;
+  const countedDb={prepare(sql){queries++;return db.prepare(sql);}};
+  const countedSearch=pageToken=>handleTracking(new Request('http://localhost/api/2.0/mlflow/runs/search',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({experiment_ids:['a'],max_results:1000,...(pageToken?{page_token:pageToken}:{})})}),countedDb,digest,Math.floor(Date.now()/1000),cursorKey);
+  let tokenPage='', observed=[];
+  do {
+    queries=0;
+    const result=await countedSearch(tokenPage);assert.equal(result.status,200);
+    const page=await result.json();
+    assert.ok(page.runs.length<=7);assert.ok(queries<=44,`page used ${queries} D1 queries`);
+    observed.push(...page.runs.map(run=>run.info.run_id));tokenPage=page.next_page_token || '';
+  } while(tokenPage);
+  assert.equal(observed.length,27);assert.equal(new Set(observed).size,27);
+  const many=spawn(process.env.PYTHON || 'python3',[root+'/tests/t03/sdk-search.py'],{stdio:'inherit',env:{PATH:process.env.PATH,TENJIN_URL:binding.url,TENJIN_MANY:'1',MLFLOW_TRACKING_TOKEN:token,MLFLOW_DISABLE_AGENT_HINT:'1',MLFLOW_HTTP_REQUEST_MAX_RETRIES:'0'}});
+  assert.equal(await new Promise((resolve,reject)=>{many.on('error',reject);many.on('exit',resolve);}),0);
   await db.prepare("UPDATE credentials SET revoked=1 WHERE id='a'").run();
   assert.equal((await doSearch('')).status,403);
   console.log('PASS scoped Browser search, counts, suggestions, cursor fencing and CSRF');

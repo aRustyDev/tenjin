@@ -3,6 +3,18 @@ from mlflow import MlflowClient
 from mlflow.exceptions import MlflowException
 
 client = MlflowClient(tracking_uri=os.environ['TENJIN_URL'])
+if os.environ.get('TENJIN_MANY'):
+    token = None
+    found = []
+    while True:
+        page = client.search_runs(['a'], max_results=1000, page_token=token)
+        found.extend(run.info.run_id for run in page)
+        token = page.token
+        if not token:
+            break
+    assert len(found) == 27 and len(set(found)) == 27
+    print('PASS stock SDK traverses bounded pages')
+    raise SystemExit(0)
 first = client.search_runs(['a', 'b'], filter_string="tags.region = 'north'", max_results=1)
 assert [run.info.run_id for run in first] == ['a1']
 assert first.token

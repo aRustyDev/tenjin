@@ -93,6 +93,10 @@ async function sdkRunSearch(payload, db, digest, cursorKey, now) {
       !Number.isSafeInteger(limit) || limit<1 || limit>1000 || typeof filter!=='string' || typeof token!=='string' ||
       !Array.isArray(order) || (order.length && (order.length!==1 || !/^attributes\.start_time\s+DESC$/i.test(order[0]))) ||
       ![undefined,'ACTIVE_ONLY',1].includes(payload.run_view_type)) return invalid();
+  // Each run is hydrated with multiple individually authorized reads. Bound
+  // the actual page size while preserving the requested limit in the cursor.
+  // A continuation token lets SDK clients retrieve the remainder.
+  const pageLimit=Math.min(limit,7);
   const tag=filter ? /^tags\.([A-Za-z0-9_.-]{1,250})\s*=\s*'([^'\\]{0,1000})'$/.exec(filter) : null;
   if (filter && !tag) return invalid();
   if (typeof cursorKey!=='string' || !/^[0-9a-f]{64}$/.test(cursorKey)) return error(503,'TEMPORARILY_UNAVAILABLE','Search unavailable');
@@ -114,15 +118,15 @@ async function sdkRunSearch(payload, db, digest, cursorKey, now) {
     AND EXISTS (SELECT 1 FROM credentials c JOIN permissions p ON p.credential_id=c.id WHERE c.digest=? AND c.revoked=0 AND c.expires_at>unixepoch() AND p.experiment_id=r.experiment_id AND p.action='read')
     AND (? IS NULL OR EXISTS (SELECT 1 FROM run_tags t WHERE t.run_id=r.run_id AND t.key=? AND t.value=?))
     AND (? IS NULL OR r.start_time<? OR (r.start_time=? AND r.run_id>?)) ORDER BY r.start_time DESC,r.run_id ASC LIMIT ?`)
-    .bind(JSON.stringify(ids),digest,tag?.[1] ?? null,tag?.[1] ?? null,tag?.[2] ?? null,afterTime,afterTime,afterTime,afterId,limit+1).all()).results;
-  const page=rows.slice(0,limit), runs=[];
+    .bind(JSON.stringify(ids),digest,tag?.[1] ?? null,tag?.[1] ?? null,tag?.[2] ?? null,afterTime,afterTime,afterTime,afterId,pageLimit+1).all()).results;
+  const page=rows.slice(0,pageLimit), runs=[];
   for (const row of page) {
     const run=await runResponse(db,row,digest,Math.floor(Date.now()/1000));
     if (!await db.prepare(`SELECT 1 WHERE ${runScope}`).bind(row.run_id,digest,Math.floor(Date.now()/1000),'read').first()) return denied();
     runs.push(run);
   }
   const result={runs};
-  if(rows.length>limit){const last=page.at(-1),encoded=btoa(JSON.stringify({query,time:last.start_time,id:last.run_id}));
+  if(rows.length>pageLimit){const last=page.at(-1),encoded=btoa(JSON.stringify({query,time:last.start_time,id:last.run_id}));
     const mac=await crypto.subtle.sign('HMAC',key,signed(encoded));
     result.next_page_token=encoded+'.'+Array.from(new Uint8Array(mac),b=>b.toString(16).padStart(2,'0')).join('');}
   return Response.json(result,{headers:{'cache-control':'private, no-store'}});
