@@ -1,0 +1,84 @@
+// Local scope and search controls across SDK -> Gateway -> Core -> D1.
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {readFileSync} from 'node:fs';
+import {fileURLToPath} from 'node:url';
+import {startBinding} from '../../scripts/t02-d1/binding.mjs';
+import {install, prepareFixture, revoke, verifyRevoked} from '../../scripts/t02-d1/credentials.mjs';
+
+const root = fileURLToPath(new URL('../..', import.meta.url));
+const read = path => readFileSync(root + '/' + path,'utf8');
+const python = process.env.PYTHON || 'python3';
+const env = {PATH:process.env.PATH, NO_PROXY:'127.0.0.1', MLFLOW_HTTP_REQUEST_MAX_RETRIES:'0',
+  MLFLOW_ENABLE_TELEMETRY:'false', MLFLOW_DISABLE_AGENT_HINT:'1'};
+// Never take a target, mode or credential from the caller.
+const binding = await startBinding({mode:'local'});
+try {
+  const {db, gateway, url} = binding;
+  const manifest = JSON.parse(read('scripts/t02-d1/manifest.json'));
+  for (const path of [...manifest.fresh,...manifest.lineage]) {
+    const sql = read(path).replace(/^--.*$/gm,'');
+    for (const statement of sql.match(/\s*CREATE TRIGGER[\s\S]*?\nEND;|[^;]+;/g) || []) {
+      if (statement.trim()) await db.prepare(statement).run();
+    }
+  }
+  const fixture = prepareFixture();
+  const count = async table => (await db.prepare('SELECT count(*) AS n FROM '+table).first()).n;
+  assert.equal(await db.prepare('SELECT count(*) AS n FROM webhook_subscriptions WHERE enabled=1').first('n'),0);
+  // Reject the last insert. No earlier step of grant installation may survive.
+  await db.prepare("CREATE TRIGGER fail_write_grant BEFORE INSERT ON model_permissions WHEN NEW.action='write' BEGIN SELECT RAISE(ABORT,'fixture'); END").run();
+  try {
+    await assert.rejects(install(db,fixture), /fixture install failed/);
+    for (const table of ['credentials','experiment_creators','model_permissions']) assert.equal(await count(table),0);
+  } finally { await db.prepare('DROP TRIGGER fail_write_grant').run(); }
+  const name = fixture.model_name;
+  const create = async model => gateway.fetch(new Request('http://localhost/api/2.0/mlflow/registered-models/create',{
+    method:'POST',headers:{authorization:'Bearer '+fixture.token,'content-type':'application/json'},
+    body:JSON.stringify({name:model})}));
+  const publicSearch = async () => {
+    const result = await gateway.fetch(new Request('http://localhost/api/2.0/mlflow/registered-models/search',{
+      headers:{authorization:'Bearer '+fixture.token}}));
+    assert.equal(result.status,404);
+    assert.equal((await result.json()).error_code,'ENDPOINT_NOT_FOUND');
+  };
+  const scopedHits = async () => (await db.prepare(`
+    SELECT count(*) AS n FROM registry_search AS f
+    JOIN model_permissions AS p ON p.name=f.name AND p.action='read'
+    JOIN credentials AS c ON c.id=p.credential_id
+    WHERE registry_search MATCH ? AND c.id=? AND c.revoked=0 AND c.expires_at>unixepoch()`)
+    .bind('"'+name+'"',fixture.credential_id).first()).n;
+  const snapshot = () => Promise.all(['registered_models','registry_search','registry_audit',
+    'registry_events','webhook_deliveries'].map(count));
+  try {
+    await install(db,fixture);
+    assert.equal((await create('other')).status,403);
+    await db.prepare("CREATE TRIGGER fail_event BEFORE INSERT ON registry_events BEGIN SELECT RAISE(ABORT,'fixture'); END").run();
+    try {
+      assert.equal((await create(name)).status,503);
+      assert.deepEqual(await snapshot(),[0,0,0,0,0]);
+    } finally { await db.prepare('DROP TRIGGER fail_event').run(); }
+    const child = spawn(python,['-B',root+'/tests/t02-d1/sdk_scoped_search.py'],{
+      env,stdio:['pipe','ignore','ignore'],timeout:30000});
+    const done = once(child,'close');
+    child.stdin.end(JSON.stringify({url,token:fixture.token,name}));
+    assert.equal((await done)[0],0,'loopback SDK create and read failed');
+    assert.deepEqual(await snapshot(),[1,1,1,1,0]);
+    await publicSearch();
+    assert.equal(await scopedHits(),1);
+    // Losing only the read grant must hide the row even before revocation.
+    await db.prepare("DELETE FROM model_permissions WHERE credential_id=? AND action='read'")
+      .bind(fixture.credential_id).run();
+    assert.equal(await scopedHits(),0);
+    assert.equal(await count('registry_search'),1);
+    assert.equal((await db.prepare('SELECT actor_id FROM registry_audit').first()).actor_id,fixture.credential_id);
+  } finally {
+    await revoke(db,fixture);
+    assert.equal(await verifyRevoked(db,fixture),true);
+  }
+  assert.equal((await create(name)).status,403);
+  assert.equal(await scopedHits(),0);
+  await publicSearch();
+  assert.deepEqual(await snapshot(),[1,1,1,1,0]);
+  console.log('PASS atomic grants, denied neighbor, rollback, SDK recovery, scoped FTS, unsupported public search, revocation and zero deliveries');
+} finally { await binding.dispose(); }
