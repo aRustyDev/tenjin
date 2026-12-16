@@ -4,21 +4,39 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {exportState} from '../../workers/core/export-state.mjs';
+import {r2Objects} from '../../workers/export/r2-objects.mjs';
+import {streamExport} from '../../workers/export/local-workflow.mjs';
+import {privateExportReader} from '../../workers/export/private-access.mjs';
+import {createHash} from 'node:crypto';
 if (!process.env.MINIFLARE_MODULE || process.env.TENJIN_R2_LIVE !== '0') throw Error('local Miniflare and TENJIN_R2_LIVE=0 required');
 const {Miniflare}=await import(pathToFileURL(process.env.MINIFLARE_MODULE).href);
-const paths=['tests/t06/workflow-worker.mjs','workers/core/export-state.mjs','workers/export/local-workflow.mjs','workers/export/r2-objects.mjs'];
+const paths=['tests/t06/workflow-worker.mjs','workers/core/export-state.mjs','workers/export/local-workflow.mjs','workers/export/r2-objects.mjs','workers/export/private-access.mjs','tests/t06/access-core-worker.mjs','workers/core/export-access.mjs'];
 const modules=Object.fromEntries(await Promise.all(paths.map(async path=>[path,{type:'esm',contents:await readFile(path,'utf8') }])));
 const directory=await mkdtemp(join(tmpdir(),'tenjin-export-workflow-'));
 let mf;
 try {
-  mf=new Miniflare({resourcePersistencePath:directory,workers:[{config:{name:'t06-workflow',compatibilityDate:'2026-12-06',manifest:{mainModule:paths[0],modules},exports:{ExportFixture:{type:'workflow',name:'t06-export-workflow'}},env:{DB:{type:'d1',id:'t06-wf-db'},EXPORTS:{type:'r2',name:'t06-wf-r2'}}}}]});
+  const token='fixture-workflow-owner-token-123456';
+  mf=new Miniflare({resourcePersistencePath:directory,workers:[
+    {config:{name:'t06-workflow',compatibilityDate:'2026-12-06',manifest:{mainModule:paths[0],modules},exports:{ExportFixture:{type:'workflow',name:'t06-export-workflow'}},env:{DB:{type:'d1',id:'t06-wf-db'},EXPORTS:{type:'r2',name:'t06-wf-r2'},CORE:{type:'worker',worker:'core'},FIXTURE_BEARER:{type:'text',value:`Bearer ${token}`}}}},
+    {config:{name:'core',compatibilityDate:'2026-12-06',manifest:{mainModule:'tests/t06/access-core-worker.mjs',modules},env:{DB:{type:'d1',id:'t06-wf-db'}}}},
+  ]});
   const db=await mf.getD1Database('DB','t06-workflow');
-  await db.prepare('CREATE TABLE runs(run_id TEXT PRIMARY KEY)').run();
+  await db.prepare('CREATE TABLE runs(run_id TEXT PRIMARY KEY,experiment_id TEXT NOT NULL,user_id TEXT NOT NULL,start_time INTEGER NOT NULL,run_name TEXT NOT NULL)').run();
+  const base=await readFile('workers/core/schema.sql','utf8');
+  await db.batch(base.match(/\s*(?:CREATE TRIGGER\b[\s\S]*?\bEND|[^;]+);/g).map(s=>db.prepare(s)));
   const schema=await readFile('workers/core/migrations/0008_export_jobs.sql','utf8');
   await db.batch(schema.match(/\s*(?:CREATE TRIGGER\b[\s\S]*?\bEND|[^;]+);/g).map(s=>db.prepare(s)));
   await db.prepare('CREATE TABLE fixture_faults (job_id TEXT PRIMARY KEY)').run();
+  await db.prepare('CREATE TABLE fixture_revocations (job_id TEXT PRIMARY KEY)').run();
+  const digest=createHash('sha256').update(token).digest('hex');
+  await db.prepare('INSERT INTO credentials VALUES (?,?,0,?)').bind('owner',digest,Math.floor(Date.now()/1000)+300).run();
+  await db.prepare("INSERT INTO permissions VALUES ('owner','one','read'),('owner','one','export')").run();
+  await db.prepare("INSERT INTO runs VALUES ('allowed-a','one','private-a',1,'A'),('neighbor','other','secret',2,'B'),('allowed-b','one','private-b',3,'C')").run();
   const ledger=exportState(db);
-  const job=await ledger.admit({principal:'owner',requestId:'one',bounds:{upper:2},fields:['id'],maxPages:3});
+  const core=await mf.getWorker('core');
+  const admission=await core.fetch(new Request('https://core.internal/internal/export/admit',{method:'POST',headers:{authorization:`Bearer ${token}`,'content-type':'application/json'},body:JSON.stringify({requestId:'one',bounds:{experimentIds:['one']},fields:['id'],maxPages:3})}));
+  assert.equal(admission.status,200);
+  const job=await admission.json();
   const worker=await mf.getWorker('t06-workflow');
   const url=`http://local.test/?id=${job.id}`;
   for(let i=0;i<2;i++) assert.equal((await worker.fetch(new Request(url,{method:'POST'}))).status,200);
@@ -33,5 +51,26 @@ try {
   assert.equal((await ledger.get(job.id)).status,'ready');
   assert.deepEqual(status.output,{jobId:job.id,status:'ready'});
   assert.ok(await db.prepare('SELECT job_id FROM fixture_faults WHERE job_id=?').bind(job.id).first());
-  console.log('PASS local Workflow duplicate start and retry after committed chunk acknowledgement loss');
+  const objects=r2Objects(await mf.getR2Bucket('EXPORTS','t06-workflow'));
+  const reader=privateExportReader(core,`Bearer ${token}`);
+  assert.deepEqual(await new Response(await streamExport(job.id,`Bearer ${token}`,{state:ledger,reader,objects})).json(),[{id:'allowed-a'},{id:'allowed-b'}]);
+  await assert.rejects(streamExport(job.id,'Bearer fixture-neighbor-token-1234',{state:ledger,reader,objects}),/denied/);
+  await db.prepare("DELETE FROM permissions WHERE credential_id='owner' AND action='read'").run();
+  await assert.rejects(streamExport(job.id,`Bearer ${token}`,{state:ledger,reader,objects}),/denied/);
+  await db.prepare("INSERT INTO permissions VALUES ('owner','one','read')").run();
+  const deniedAdmission=await core.fetch(new Request('https://core.internal/internal/export/admit',{method:'POST',headers:{authorization:`Bearer ${token}`,'content-type':'application/json'},body:JSON.stringify({requestId:'revoked',bounds:{experimentIds:['one']},fields:['id'],maxPages:3})}));
+  const deniedJob=await deniedAdmission.json();
+  await db.prepare('INSERT INTO fixture_revocations VALUES (?)').bind(deniedJob.id).run();
+  const deniedUrl=`http://local.test/?id=${deniedJob.id}`;
+  assert.equal((await worker.fetch(new Request(deniedUrl,{method:'POST'}))).status,200);
+  let deniedStatus;
+  for(let i=0;i<150;i++) {
+    deniedStatus=await (await worker.fetch(new Request(deniedUrl))).json();
+    if (deniedStatus.status==='errored'||deniedStatus.status==='complete') break;
+    await new Promise(resolve=>setTimeout(resolve,100));
+  }
+  assert.equal(deniedStatus.status,'errored',JSON.stringify(deniedStatus));
+  assert.notEqual((await ledger.get(deniedJob.id)).status,'ready');
+  assert.equal((await db.prepare('SELECT count(*) AS n FROM export_chunks WHERE job_id=?').bind(deniedJob.id).first()).n,0);
+  console.log('PASS local Workflow scoped Core read, duplicate start, lost-ack retry and in-flight revocation');
 } finally {await mf?.dispose(); await rm(directory,{recursive:true,force:true});}

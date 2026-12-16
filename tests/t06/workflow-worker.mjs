@@ -3,6 +3,7 @@ import {WorkflowEntrypoint} from 'cloudflare:workers';
 import {exportState} from '../../workers/core/export-state.mjs';
 import {runExport} from '../../workers/export/local-workflow.mjs';
 import {r2Objects} from '../../workers/export/r2-objects.mjs';
+import {privateExportReader} from '../../workers/export/private-access.mjs';
 
 export class ExportFixture extends WorkflowEntrypoint {
   async run(event, step) {
@@ -15,10 +16,14 @@ export class ExportFixture extends WorkflowEntrypoint {
       const owner=event.instanceId;
       const acquired=existing?.claimOwner===owner && existing.claimExpires>clock() ? existing : await ledger.claim(id,owner,clock(),300);
       if (!acquired) throw Error('claim unavailable');
-      const reader={async authorize() {}, async page(_job,cursor) {return cursor===null ? {rows:[{id:1}],next:1} : {rows:[{id:2}],next:null};}};
+      const reader=privateExportReader(this.env.CORE,this.env.FIXTURE_BEARER);
       const result=await runExport(id,{state:ledger,reader,objects:r2Objects(this.env.EXPORTS),claim:{owner,fence:acquired.fence},clock},{afterChunkPut:async () => {
         const write=await this.env.DB.prepare('INSERT OR IGNORE INTO fixture_faults (job_id) VALUES (?)').bind(id).run();
-        if (write.meta.changes === 1) throw Error('injected lost chunk acknowledgement');
+        if (write.meta.changes === 1) {
+          const revoke=await this.env.DB.prepare('SELECT job_id FROM fixture_revocations WHERE job_id=?').bind(id).first();
+          if (revoke) await this.env.DB.prepare("DELETE FROM permissions WHERE credential_id='owner' AND experiment_id='one' AND action='read'").run();
+          throw Error('injected lost chunk acknowledgement');
+        }
       }});
       return {jobId:result.jobId,status:result.status};
     });
