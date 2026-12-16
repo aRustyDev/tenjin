@@ -1,0 +1,61 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {fileURLToPath} from 'node:url';
+import {startBinding} from '../../scripts/t02-d1/binding.mjs';
+import ui from '../../workers/ui/local-search.mjs';
+
+const root=fileURLToPath(new URL('../..',import.meta.url));
+const read=path=>readFileSync(root+'/'+path,'utf8');
+const cursorKey='b1'.repeat(32);
+const binding=await startBinding({mode:'local',cursorKey});
+try {
+  const {db}=binding;
+  const manifest=JSON.parse(read('scripts/t02-d1/manifest.json'));
+  for (const path of [...manifest.fresh,...manifest.lineage]) {
+    for (const statement of read(path).replace(/^--.*$/gm,'').match(/\s*CREATE TRIGGER[\s\S]*?\nEND;|[^;]+;/g) || []) if(statement.trim()) await db.prepare(statement).run();
+  }
+  const token='synthetic-browser-token-123';
+  const digest=Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token))).toString('hex');
+  await db.prepare("INSERT INTO credentials VALUES ('a',?,0,unixepoch()+300)").bind(digest).run();
+  for (const [id,name] of [['a','visible'],['b','hidden']]) {
+    await db.prepare('INSERT INTO experiments VALUES (?,?)').bind(id,name).run();
+    for (const suffix of ['1','2']) {
+      await db.prepare('INSERT INTO runs VALUES (?,?,?,1,?)').bind(id+suffix,id,'user',name+suffix).run();
+      await db.prepare('INSERT INTO run_tags VALUES (?,?,?)').bind(id+suffix,'region','north').run();
+    }
+  }
+  for (const action of ['read','write']) await db.prepare('INSERT INTO permissions VALUES (?,?,?)').bind('a','a',action).run();
+  const core=await binding.gateway; // gateway deliberately does not expose the private Browser route
+  assert.equal((await core.fetch(new Request('http://localhost/internal/browser/runs/search',{headers:{authorization:'Bearer '+token}}))).status,404);
+  // Use the actual Core Worker through its private binding.
+  const doSearch=query=>binding.core.fetch(new Request('http://core.local/internal/browser/runs/search?'+query,{headers:{authorization:'Bearer '+token}}));
+  assert.equal((await doSearch('')).status,200);
+  let response=await doSearch('q=north&tag_key=region&tag_value=north&limit=1');
+  assert.equal(response.status,200);let data=await response.json();
+  assert.equal(data.total,2);assert.deepEqual(data.suggestions,['visible1','visible2']);assert.deepEqual(data.runs.map(r=>r.run_id),['a1']);
+  let cursor=data.next_cursor;assert.ok(cursor);
+  const otherToken='other-synthetic-browser-token-123';
+  const otherDigest=Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(otherToken))).toString('hex');
+  await db.prepare("INSERT INTO credentials VALUES ('other',?,0,unixepoch()+300)").bind(otherDigest).run();
+  assert.equal((await binding.core.fetch(new Request('http://core.local/internal/browser/runs/search?q=north&tag_key=region&tag_value=north&limit=1&cursor='+encodeURIComponent(cursor),{headers:{authorization:'Bearer '+otherToken}}))).status,400);
+  response=await doSearch('q=north&tag_key=region&tag_value=north&limit=1&cursor='+encodeURIComponent(cursor));
+  assert.deepEqual((await response.json()).runs.map(r=>r.run_id),['a2']);
+  assert.equal((await doSearch('q=north&limit=2&cursor='+encodeURIComponent(cursor))).status,400);
+  assert.equal((await doSearch('q=north&tag_key=region&tag_value=north&limit=1&cursor='+encodeURIComponent(cursor.slice(0,-1)+(cursor.endsWith('0')?'1':'0')))).status,400);
+  await db.prepare("DELETE FROM permissions WHERE credential_id='a' AND experiment_id='a' AND action='read'").run();
+  data=await (await doSearch('q=north')).json();assert.equal(data.total,0);assert.deepEqual(data.suggestions,[]);
+  await db.prepare("INSERT INTO permissions VALUES ('a','a','read')").run();
+  const gateway=binding.gateway;
+  const auth={async fetch(){return new Response(null,{headers:{authorization:'Bearer '+token,'x-csrf-token':'session-csrf-token'}})}};
+  const uiEnv={AUTH:auth, CORE:{async fetch(req){const u=new URL(req.url);if(u.pathname==='/internal/browser/runs/search') return doSearch(u.search.slice(1));return gateway.fetch(req)}}};
+  let res=await ui.fetch(new Request('http://localhost/runs?q=north'),uiEnv);
+  assert.equal(res.status,200);const html=await res.text();assert.match(html,/visible1/);assert.doesNotMatch(html,/hidden1/);assert.equal(res.headers.get('cache-control'),'private, no-store');
+  const mutation=csrf=>new Request('http://localhost/runs/tags',{method:'POST',headers:{origin:'http://localhost','x-csrf-token':csrf},body:JSON.stringify({run_id:'a1',key:'region',value:'south'})});
+  assert.equal((await ui.fetch(mutation('wrong'),uiEnv)).status,403);
+  assert.equal((await db.prepare("SELECT value FROM run_tags WHERE run_id='a1' AND key='region'").first()).value,'north');
+  assert.equal((await ui.fetch(mutation('session-csrf-token'),uiEnv)).status,200);
+  data=await (await doSearch('q=south&tag_key=region&tag_value=south')).json();assert.deepEqual(data.runs.map(r=>r.run_id),['a1']);
+  await db.prepare("UPDATE credentials SET revoked=1 WHERE id='a'").run();
+  assert.equal((await doSearch('')).status,403);
+  console.log('PASS scoped Browser search, counts, suggestions, cursor fencing and CSRF');
+} finally {await binding.dispose();}

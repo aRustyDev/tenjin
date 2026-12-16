@@ -15,6 +15,58 @@ const runScope = `EXISTS (SELECT 1 FROM runs r JOIN permissions p ON p.experimen
 const goodId = id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id);
 const goodText = (value, max) => typeof value === 'string' && value.length > 0 && value.length <= max;
 
+// Private Browser interface. Every result, aggregate and suggestion derives
+// from the same currently authorized set, in one D1 statement.
+export async function browserRunSearch(url, db, digest, cursorKey) {
+  const p = url.searchParams;
+  const allowed = ['q','tag_key','tag_value','limit','cursor'];
+  if ([...p.keys()].some(k => !allowed.includes(k) || p.getAll(k).length !== 1)) return invalid();
+  const q = p.get('q') || '', tagKey = p.get('tag_key') || '', tagValue = p.get('tag_value') || '';
+  const rawLimit = p.get('limit') || '20';
+  if (q.length > 128 || tagKey.length > 250 || tagValue.length > 6000 || (!tagKey && p.has('tag_value')) || !/^[1-9][0-9]*$/.test(rawLimit) || +rawLimit > 100) return invalid();
+  if (typeof cursorKey !== 'string' || !/^[0-9a-f]{64}$/.test(cursorKey)) return error(503,'TEMPORARILY_UNAVAILABLE','Search unavailable');
+  const key = await crypto.subtle.importKey('raw',Uint8Array.from(cursorKey.match(/../g),b=>parseInt(b,16)),{name:'HMAC',hash:'SHA-256'},false,['sign','verify']);
+  const query = JSON.stringify([q,tagKey,tagValue,+rawLimit]);
+  const queryHash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(query))),b=>b.toString(16).padStart(2,'0')).join('');
+  const signed = encoded => new TextEncoder().encode(encoded+'.'+digest);
+  let after = '';
+  if (p.has('cursor')) {
+    try {
+      const [encoded,mac,extra] = p.get('cursor').split('.');
+      if (!encoded || encoded.length > 2048 || !/^[a-f0-9]{64}$/.test(mac || '') || extra) return invalid();
+      if (!await crypto.subtle.verify('HMAC',key,Uint8Array.from(mac.match(/../g),b=>parseInt(b,16)),signed(encoded))) return invalid();
+      const state=JSON.parse(atob(encoded));
+      if (state.query !== queryHash || !goodId(state.after)) return invalid();
+      after=state.after;
+    } catch { return invalid(); }
+  }
+  // FTS receives a literal phrase, so search operators cannot broaden scope.
+  const literal = '"' + q.replaceAll('"','""') + '"';
+  try {
+    const active=await db.prepare('SELECT 1 FROM credentials WHERE digest=? AND revoked=0 AND expires_at>unixepoch()').bind(digest).first();
+    if (!active) return denied();
+    const result=await db.prepare(`WITH visible AS (
+      SELECT r.run_id,r.run_name,r.experiment_id FROM runs r
+      WHERE EXISTS (SELECT 1 FROM permissions p JOIN credentials c ON c.id=p.credential_id
+        WHERE p.experiment_id=r.experiment_id AND p.action='read' AND c.digest=? AND c.revoked=0 AND c.expires_at>unixepoch())
+      AND (?='' OR EXISTS (SELECT 1 FROM tracking_search f WHERE tracking_search MATCH ? AND f.entity_id=r.run_id AND f.entity IN ('run','tag')))
+      AND (?='' OR EXISTS (SELECT 1 FROM run_tags t WHERE t.run_id=r.run_id AND t.key=? AND t.value=?))
+    ), page AS (SELECT * FROM visible WHERE run_id>? ORDER BY run_id LIMIT ?)
+    SELECT (SELECT count(*) FROM visible) AS total,
+      (SELECT json_group_array(json_object('run_id',run_id,'run_name',run_name,'experiment_id',experiment_id)) FROM page) AS items,
+      (SELECT json_group_array(run_name) FROM (SELECT DISTINCT run_name FROM visible ORDER BY run_name LIMIT 10)) AS suggestions`)
+      .bind(digest,q,literal,tagKey,tagKey,tagValue,after,+rawLimit+1).first();
+    const rows=JSON.parse(result.items), suggestions=JSON.parse(result.suggestions);
+    const page=rows.slice(0,+rawLimit), body={runs:page,total:result.total,suggestions};
+    if (rows.length>+rawLimit) {
+      const encoded=btoa(JSON.stringify({after:page.at(-1).run_id,query:queryHash}));
+      const mac=await crypto.subtle.sign('HMAC',key,signed(encoded));
+      body.next_cursor=encoded+'.'+Array.from(new Uint8Array(mac),b=>b.toString(16).padStart(2,'0')).join('');
+    }
+    return Response.json(body,{headers:{'cache-control':'private, no-store'}});
+  } catch { return error(503,'TEMPORARILY_UNAVAILABLE','Search unavailable'); }
+}
+
 async function runResponse(db, run, digest, now) {
   const params = (await db.prepare(`SELECT key,value FROM run_params WHERE run_id=? AND ${runScope}`).bind(run.run_id,run.run_id,digest,now,'read').all()).results;
   const tags = (await db.prepare(`SELECT key,value FROM run_tags WHERE run_id=? AND ${runScope}`).bind(run.run_id,run.run_id,digest,now,'read').all()).results;
