@@ -57,3 +57,14 @@ No upstream webhook is registered. No transfer or sender is bound.
 With `PYTHON` set to the pinned interpreter, run `node tests/t01/gateway-matrix.mjs > "$TMPDIR/matrix.json"` in a private scratch environment from the repository root. Run `node tests/t01/dispatch.mjs "$TMPDIR/matrix.json"` to compare every method, path, retry class and forwarding decision. Remove the private output after comparison. A forwarded entry must have guarded admission. The stub checks the forwarded body and header allowlist, interrupts one reply and requires caller-initiated recovery. Its success says nothing about the validity of the token in Core.
 
 Run `"$PYTHON" -B -m unittest discover -s tests/t01` in the MLflow 3.18.0 environment with telemetry disabled. The loopback origin checks identical attempts for six calls under a one-retry budget. HTTP 400 gets one attempt. On 503 the two reads, parameter write and tag write get two attempts. Both creates get one. This does not cover the other routes, default retry schedules or an interruption after a real commit.
+
+The same suite drops the first HTTP reply after a synthetic store accepts
+a write. The SDK repeats the identical parameter and tag requests, but
+reports an error on both creates without retrying. The store models
+idempotence. Use a separate Core transaction check to assess real effects.
+
+The matrix also runs the stock client against a loopback HTTP bridge.
+For log-parameter and set-tag it discards the first successful response
+after Core commits. Require two byte-identical SDK requests for each route,
+a successful second response and exactly one stored value for each key in
+local D1. The fixture has no sender, remote store or artifact binding.
