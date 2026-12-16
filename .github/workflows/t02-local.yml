@@ -1,0 +1,48 @@
+name: T02 local transactions
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/t02-local.yml'
+      - 'tests/t02/**'
+      - 'tests/t02-d1/**'
+      - 'scripts/t02-d1/**'
+      - 'scripts/p01/requirements.lock'
+      - 'workers/core/**'
+      - 'workers/gateway/**'
+
+permissions:
+  contents: read
+
+jobs:
+  local:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      TENJIN_R2_LIVE: '0'
+      TENJIN_D1_MODE: local
+      MLFLOW_ENABLE_TELEMETRY: 'false'
+      MLFLOW_DISABLE_AGENT_HINT: '1'
+      WRANGLER_SEND_METRICS: 'false'
+      CLOUDFLARE_TELEMETRY_DISABLED: '1'
+      NO_PROXY: '127.0.0.1,localhost'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.22.3'
+          package-manager-cache: false
+      - name: Install isolated fixture tools
+        run: |
+          python3.12 -m venv "$RUNNER_TEMP/t02-python"
+          "$RUNNER_TEMP/t02-python/bin/python" -m pip install --require-hashes -r scripts/p01/requirements.lock
+          npm install --prefix "$RUNNER_TEMP/t02-cf" --ignore-scripts --no-audit --no-fund --no-save wrangler@4.170.0
+      - name: Exercise scoped transaction recovery
+        env:
+          PYTHON: ${{ runner.temp }}/t02-python/bin/python
+        run: |
+          MINIFLARE_MODULE="$(node -e "console.log(require.resolve('miniflare', { paths: [process.argv[1]] }))" "$RUNNER_TEMP/t02-cf/node_modules/wrangler")"
+          export MINIFLARE_MODULE
+          node tests/t02-d1/scoped-search.mjs
