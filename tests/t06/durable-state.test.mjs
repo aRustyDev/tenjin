@@ -213,3 +213,45 @@ test('migration rejects a pre-intent running job', () => {
     assert.throws(()=>sqlite.exec(readFileSync(new URL('../../workers/core/migrations/0009_export_page_intents.sql',import.meta.url),'utf8')),/CHECK constraint failed/);
   } finally {sqlite.close();}
 });
+
+test('abandonment invalidates delayed operations carrying a pre-expiry time', async () => {
+  const sqlite=new DatabaseSync(':memory:');
+  try {
+    sqlite.exec('CREATE TABLE runs(run_id TEXT PRIMARY KEY)'); seedAccess(sqlite);
+    for (const migration of ['0008_export_jobs.sql','0009_export_page_intents.sql']) sqlite.exec(readFileSync(new URL(`../../workers/core/migrations/${migration}`,import.meta.url),'utf8'));
+    const state=exportState(adapter(sqlite));
+    const job=await state.admit({principal:'owner',requestId:'delayed',bounds:{experimentIds:['one']},fields:['id'],maxPages:1});
+    const claim=await state.claim(job.id,'worker',10,10);
+    await state.putIntent(job.id,0,JSON.stringify({fence:claim.fence}),'worker',claim.fence,11);
+    assert.equal(await state.abandonExpired('owner',20,1),1);
+    await assert.rejects(state.assertClaim(job.id,'worker',claim.fence,11),/claim lost/);
+    await assert.rejects(state.putIntent(job.id,0,'{}','worker',claim.fence,11),/claim lost/);
+    await assert.rejects(state.commitChunk(job.id,0,{fence:claim.fence,key:`${job.id}/attempts/${claim.fence}/chunks/0`},'worker',claim.fence,11),/intent missing|claim lost/);
+    await assert.rejects(state.markReady(job.id,{key:'manifest'},'worker',claim.fence,11),/claim lost/);
+    assert.equal(await state.getIntent(job.id,0),null);
+  } finally {sqlite.close();}
+});
+
+test('concurrent page reader adopts receipt committed before its intent write', async () => {
+  const sqlite=new DatabaseSync(':memory:');
+  try {
+    sqlite.exec('CREATE TABLE runs(run_id TEXT PRIMARY KEY)'); seedAccess(sqlite);
+    for (const migration of ['0008_export_jobs.sql','0009_export_page_intents.sql']) sqlite.exec(readFileSync(new URL(`../../workers/core/migrations/${migration}`,import.meta.url),'utf8'));
+    const state=exportState(adapter(sqlite));
+    const job=await state.admit({principal:'owner',requestId:'concurrent',bounds:{experimentIds:['one']},fields:['id'],maxPages:1});
+    const claim=await state.claim(job.id,'worker',10,10), records=new Map();
+    const objects={async get(k){return records.get(k)??null;},async putIfAbsent(k,v){if(records.has(k))return false;records.set(k,v.slice());return true;}};
+    let release, entered; const hold=new Promise(resolve=>{release=resolve;}), waiting=new Promise(resolve=>{entered=resolve;});
+    const slowReader={async authorize(){},async page(){entered();await hold;return {rows:[{id:'later'}],next:null};}};
+    const fastReader={async authorize(){},async page(){return {rows:[{id:'first'}],next:null};}};
+    const args={state,objects,claim:{owner:'worker',fence:claim.fence},clock:()=>11};
+    const slow=runExport(job.id,{...args,reader:slowReader});
+    await waiting;
+    await assert.rejects(runExport(job.id,{...args,reader:fastReader},{afterChunk(){throw Error('pause after receipt');}}),/pause after receipt/);
+    release();
+    await slow;
+    assert.equal(await state.getIntent(job.id,0),null);
+    const chunks=await downloadExport(job.id,'owner',{state,reader:fastReader,objects});
+    assert.deepEqual(JSON.parse(new TextDecoder().decode(chunks[0])),[{id:'first'}]);
+  } finally {sqlite.close();}
+});

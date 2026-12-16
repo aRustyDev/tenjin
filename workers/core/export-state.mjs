@@ -39,10 +39,12 @@ export function exportState(db) {
       return row?.envelope_json ?? null;
     },
     async putIntent(id, ordinal, envelope, owner, fence, now) {
-      await db.prepare(`INSERT OR IGNORE INTO export_page_intents (job_id,ordinal,envelope_json) SELECT id,?,? FROM export_jobs WHERE id=? AND status='running' AND claim_owner=? AND fence=? AND claim_expires>? AND ${readyAuthority}`).bind(ordinal,envelope,id,owner,fence,now,now).run();
+      await db.prepare(`INSERT OR IGNORE INTO export_page_intents (job_id,ordinal,envelope_json) SELECT id,?,? FROM export_jobs WHERE id=? AND status='running' AND claim_owner=? AND fence=? AND claim_expires>? AND NOT EXISTS (SELECT 1 FROM export_chunks c WHERE c.job_id=export_jobs.id AND c.ordinal=?) AND ${readyAuthority}`).bind(ordinal,envelope,id,owner,fence,now,ordinal,now).run();
       const saved = await db.prepare(`SELECT i.envelope_json FROM export_page_intents i JOIN export_jobs ON export_jobs.id=i.job_id WHERE i.job_id=? AND i.ordinal=? AND export_jobs.status='running' AND export_jobs.claim_owner=? AND export_jobs.fence=? AND export_jobs.claim_expires>? AND ${readyAuthority}`).bind(id,ordinal,owner,fence,now,now).first();
-      if (!saved) throw Error('claim lost or access revoked');
-      return saved.envelope_json;
+      if (saved) return saved.envelope_json;
+      const committed = await db.prepare(`SELECT c.job_id FROM export_chunks c JOIN export_jobs ON export_jobs.id=c.job_id WHERE c.job_id=? AND c.ordinal=? AND export_jobs.status='running' AND export_jobs.claim_owner=? AND export_jobs.fence=? AND export_jobs.claim_expires>? AND ${readyAuthority}`).bind(id,ordinal,owner,fence,now,now).first();
+      if (committed) return null;
+      throw Error('claim lost or access revoked');
     },
     // Private primitive: caller authenticates principal. An expired job is
     // tombstoned permanently before its remaining page data is removed.

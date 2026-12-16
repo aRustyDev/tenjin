@@ -38,7 +38,7 @@ export async function runExport(jobId, {state, reader, objects, claim, clock}, h
     const doPage = async () => {
       await reader.authorize(job);
       await assertClaim();
-      const saved = await state.getChunk(jobId, ordinal);
+      let saved = await state.getChunk(jobId, ordinal);
       let intent = await state.getIntent(jobId, ordinal);
       if (!intent && !saved) {
         const page = await reader.page(job, cursor);
@@ -47,6 +47,10 @@ export async function runExport(jobId, {state, reader, objects, claim, clock}, h
         const proposed = JSON.stringify(chunk);
         bounded(encoder.encode(proposed));
         intent = await state.putIntent(jobId,ordinal,proposed,claim.owner,claim.fence,clock());
+        if (intent === null) {
+          saved = await state.getChunk(jobId, ordinal);
+          if (!saved) throw Error('chunk receipt missing');
+        }
         await hooks.afterIntent?.(ordinal);
       }
       const intentChunk = intent ? JSON.parse(intent) : null;

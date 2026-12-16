@@ -16,5 +16,6 @@ CREATE TRIGGER export_chunk_clear_intent AFTER INSERT ON export_chunks BEGIN
   DELETE FROM export_page_intents WHERE job_id=NEW.job_id AND ordinal=NEW.ordinal;
 END;
 CREATE TRIGGER export_abandon_clear_intents AFTER INSERT ON export_abandoned BEGIN
+  UPDATE export_jobs SET claim_owner=NULL, claim_expires=NULL, fence=fence+1 WHERE id=NEW.job_id;
   DELETE FROM export_page_intents WHERE job_id=NEW.job_id;
 END;
