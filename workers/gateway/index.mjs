@@ -7,6 +7,7 @@ const routes = new Map([
   ['GET /api/2.0/mlflow/experiments/get', 'read'],
   ['POST /api/2.0/mlflow/experiments/set-experiment-tag', 'write'],
   ...['experiments/create', 'runs/create', 'runs/log-parameter', 'runs/log-metric', 'runs/set-tag'].map(path => [`POST /api/2.0/mlflow/${path}`, 'tracking']),
+  ...['runs/log-inputs', 'runs/outputs', 'logged-models'].map(path => [`POST /api/2.0/mlflow/${path}`, 'tracking']),
   ['GET /api/2.0/mlflow/runs/get', 'tracking'],
   ['GET /api/2.0/mlflow/experiments/get-by-name', 'tracking'],
 ]);
@@ -20,7 +21,8 @@ export default {
     const isArtifact = (request.method === 'GET' && (url.pathname === '/api/3.0/mlflow/server-info' ||
       url.pathname === '/api/2.0/mlflow-artifacts/artifacts' || url.pathname.startsWith('/api/2.0/mlflow-artifacts/presigned/'))) ||
       (request.method === 'POST' && /^\/api\/2\.0\/mlflow-artifacts\/mpu\/(create|complete|abort)\//.test(url.pathname));
-    if (!routes.has(route) && !isTransfer && !isArtifact) {
+    const loggedModel = request.method === 'GET' && /^\/api\/2\.0\/mlflow\/logged-models\/[A-Za-z0-9_-]{1,128}$/.test(url.pathname);
+    if (!routes.has(route) && !loggedModel && !isTransfer && !isArtifact) {
       return Response.json({ error_code: 'ENDPOINT_NOT_FOUND', message: 'Unsupported endpoint' }, { status: 404 });
     }
     const authorization = request.headers.get('authorization');

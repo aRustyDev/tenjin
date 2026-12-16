@@ -1,6 +1,7 @@
 const prefix = '/api/2.0/mlflow/';
 export const trackingRoutes = new Set([
   'POST experiments/create', 'POST runs/create', 'POST runs/log-parameter',
+  'POST runs/log-inputs', 'POST runs/outputs', 'POST logged-models',
   'POST runs/log-metric', 'POST runs/set-tag', 'GET runs/get', 'GET experiments/get-by-name',
 ].map(route => route.replace(' ', ` ${prefix}`)));
 const error = (status, error_code, message) => Response.json({ error_code, message }, { status });
@@ -20,7 +21,12 @@ async function runResponse(db, run, digest, now) {
   const metrics = (await db.prepare(`SELECT key,value,timestamp,step FROM run_metrics m WHERE run_id=?
     AND rowid=(SELECT rowid FROM run_metrics n WHERE n.run_id=m.run_id AND n.key=m.key
     ORDER BY step DESC,timestamp DESC,value DESC,rowid DESC LIMIT 1) AND ${runScope}`).bind(run.run_id,run.run_id,digest,now,'read').all()).results;
-  return {info: {run_id:run.run_id, run_uuid:run.run_id, experiment_id:run.experiment_id,
+  let inputs, outputs;
+  try {
+    inputs = (await db.prepare(`SELECT value FROM run_dataset_inputs WHERE run_id=? AND ${runScope}`).bind(run.run_id,run.run_id,digest,now,'read').all()).results.map(r=>JSON.parse(r.value));
+    outputs = (await db.prepare(`SELECT model_id,step FROM run_model_outputs WHERE run_id=? AND ${runScope}`).bind(run.run_id,run.run_id,digest,now,'read').all()).results;
+  } catch (e) { if (!String(e).includes('no such table')) throw e; }
+  return {...(inputs ? {inputs:{dataset_inputs:inputs},outputs:{model_outputs:outputs}} : {}),info: {run_id:run.run_id, run_uuid:run.run_id, experiment_id:run.experiment_id,
     user_id:run.user_id, status:'RUNNING', start_time:run.start_time, lifecycle_stage:'active', run_name:run.run_name,
     artifact_uri:`mlflow-artifacts:/experiments/${run.experiment_id}/runs/${run.run_id}/artifacts`}, data:{params,tags,metrics}};
 }
@@ -47,6 +53,24 @@ export async function handleTracking(request, db, digest, now) {
     } catch { return invalid(); }
   }
   try {
+    if (path === 'logged-models' || path.startsWith('logged-models/')) {
+      if (request.method === 'POST') {
+        if (!goodId(payload.experiment_id) || !goodId(payload.source_run_id) || !goodText(payload.name,250) || payload.tags?.length || payload.params?.length || payload.model_type) return invalid();
+        const modelId = 'm-' + crypto.randomUUID().replaceAll('-', '');
+        const directory = `models/${modelId}/artifacts`;
+        const created = Date.now();
+        const result = await db.prepare(`INSERT INTO logged_models SELECT ?,r.experiment_id,r.run_id,?,?,? FROM runs r WHERE r.run_id=? AND r.experiment_id=? AND ${runScope}`)
+          .bind(modelId,payload.name,directory,created,payload.source_run_id,payload.experiment_id,payload.source_run_id,digest,now,'write').run();
+        if (!result.meta.changes) return denied();
+        return Response.json({model:{info:{experiment_id:payload.experiment_id,model_id:modelId,name:payload.name,artifact_uri:`mlflow-artifacts:/experiments/${payload.experiment_id}/runs/${payload.source_run_id}/artifacts/${directory}`,creation_timestamp_ms:created,last_updated_timestamp_ms:created,source_run_id:payload.source_run_id,status:'LOGGED_MODEL_PENDING',tags:[]},data:{params:[],metrics:[]}}});
+      }
+      const modelId = path.slice('logged-models/'.length);
+      const row = await db.prepare(`SELECT m.* FROM logged_models m WHERE m.model_id=? AND EXISTS (SELECT 1 FROM credentials c JOIN permissions p ON p.credential_id=c.id WHERE c.digest=? AND c.revoked=0 AND c.expires_at>? AND p.experiment_id=m.experiment_id AND p.action='read')`).bind(modelId,digest,now).first();
+      if (!row) return error(404,'RESOURCE_DOES_NOT_EXIST','Model not found');
+      const versions = (await db.prepare(`SELECT v.name,v.version FROM model_versions v WHERE v.model_id=? AND EXISTS (SELECT 1 FROM credentials c JOIN model_permissions p ON p.credential_id=c.id WHERE c.digest=? AND c.revoked=0 AND c.expires_at>? AND p.name=v.name AND p.action='read') ORDER BY v.name,v.version`).bind(modelId,digest,now).all()).results;
+      const tags = versions.length ? [{key:'mlflow.modelVersions',value:JSON.stringify(versions.map(v=>({name:v.name,version:String(v.version)})))}] : [];
+      return Response.json({model:{info:{experiment_id:row.experiment_id,model_id:row.model_id,name:row.name,artifact_uri:`mlflow-artifacts:/experiments/${row.experiment_id}/runs/${row.source_run_id}/artifacts/${row.directory}`,creation_timestamp_ms:row.created_at,last_updated_timestamp_ms:row.created_at,source_run_id:row.source_run_id,status:'LOGGED_MODEL_PENDING',tags},data:{params:[],metrics:[]}}});
+    }
     if (path === 'experiments/get-by-name') {
       const name = url.searchParams.get('experiment_name');
       if (!goodText(name,256)) return invalid();
@@ -91,6 +115,24 @@ export async function handleTracking(request, db, digest, now) {
       return exists ? denied() : error(404,'RESOURCE_DOES_NOT_EXIST','Run not found');
     }
     if (request.method === 'GET') return Response.json({run:await runResponse(db,run,digest,now)});
+    if (path === 'runs/log-inputs') {
+      if (!Array.isArray(payload.datasets) || payload.models?.length || payload.datasets.length > 100 || payload.datasets.some(d => !d?.dataset || !goodText(d.dataset.digest,128))) return invalid();
+      const statements = payload.datasets.map(d => db.prepare(`INSERT INTO run_dataset_inputs SELECT ?,?,? WHERE ${runScope} ON CONFLICT(run_id,digest) DO UPDATE SET value=excluded.value`).bind(id,d.dataset.digest,JSON.stringify(d),id,digest,now,'write'));
+      if (statements.length) { const results=await db.batch(statements); if (results.some(r=>!r.meta.changes)) return denied(); }
+      return Response.json({});
+    }
+    if (path === 'runs/outputs') {
+      if (!Array.isArray(payload.models) || payload.models.length > 100 || payload.models.some(m => !goodId(m.model_id) || !Number.isSafeInteger(Number(m.step)))) return invalid();
+      if (payload.models.length) {
+        const result=await db.prepare(`INSERT INTO run_model_outputs(run_id,model_id,step)
+          SELECT ?,CASE WHEN EXISTS (SELECT 1 FROM logged_models WHERE model_id=json_extract(j.value,'$.model_id') AND source_run_id=?) THEN json_extract(j.value,'$.model_id') ELSE NULL END,
+          CAST(json_extract(j.value,'$.step') AS INTEGER) FROM json_each(?) j WHERE ${runScope} ON CONFLICT DO NOTHING`)
+          .bind(id,id,JSON.stringify(payload.models),id,digest,now,'write').run();
+        if (!result.success) return invalid();
+        if (!result.meta.changes && !await db.prepare(`SELECT 1 WHERE ${runScope}`).bind(id,digest,now,'write').first()) return denied();
+      }
+      return Response.json({});
+    }
     if (!goodText(payload.key,250)) return invalid();
     if (path === 'runs/log-metric') {
       const value = Number(payload.value), timestamp = Number(payload.timestamp), step = Number(payload.step ?? 0);
@@ -119,6 +161,7 @@ export async function handleTracking(request, db, digest, now) {
     return result.meta.changes ? Response.json({}) : denied();
   } catch (e) {
     if (path === 'experiments/create' && (String(e).includes('UNIQUE constraint failed') || String(e).includes('experiment name exists'))) return error(400,'RESOURCE_ALREADY_EXISTS','Experiment already exists');
+    if (path === 'runs/outputs' && String(e).includes('NOT NULL constraint failed')) return invalid();
     return error(503,'TEMPORARILY_UNAVAILABLE','Core unavailable');
   }
 }

@@ -46,7 +46,7 @@ export default {
       return registryRequest(request, env.DB, digest);
     }
     const now = Math.floor(Date.now() / 1000);
-    if (trackingRoutes.has(`${request.method} ${url.pathname}`)) {
+    if (trackingRoutes.has(`${request.method} ${url.pathname}`) || (request.method === 'GET' && /^\/api\/2\.0\/mlflow\/logged-models\/[A-Za-z0-9_-]{1,128}$/.test(url.pathname))) {
       return handleTracking(request, env.DB, digest, now);
     }
     let resource;
