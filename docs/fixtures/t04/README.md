@@ -59,6 +59,8 @@ orders. There is deliberately no public purge endpoint or provider deletion in
 this slice. Exact-generation deletion, reconciliation of uncertain outcomes,
 and authorization for a maintenance operator remain open.
 
-The pinned SDK has no built-in `hf://` artifact repository. HTTPS references
-use its generic HTTP repository. Hugging Face paths therefore need separate
-client/provider qualification before making an SDK compatibility claim.
+The pinned SDK has no built-in `hf://`, `az://`, or `abfs://` artifact
+repository. These references are caller-resolved and carry no stock SDK
+compatibility claim. HTTPS references use its generic HTTP repository.
+Hugging Face paths therefore need separate client/provider qualification
+before making an SDK compatibility claim.

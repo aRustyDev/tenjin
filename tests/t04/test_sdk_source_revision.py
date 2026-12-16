@@ -29,12 +29,18 @@ class SourceRevisionTest(unittest.TestCase):
         repo._download_file('file', '/tmp/synthetic-output')
         client.download_file.assert_called_once_with('bucket', 'path/file', '/tmp/synthetic-output')
 
-    def test_hf_scheme_has_no_builtin_artifact_repository(self):
+    def test_external_schemes_have_no_builtin_artifact_repository(self):
         registry = _artifact_repository_registry.get_registered_artifact_repositories()
-        self.assertNotIn('hf', registry)
         self.assertEqual(registry['https'].__name__, 'HttpArtifactRepository')
-        with self.assertRaises(MlflowException):
-            _artifact_repository_registry.get_artifact_repository('hf://models/owner/model/revision')
+        for scheme, uri in [
+            ('hf', 'hf://models/owner/model/revision'),
+            ('az', 'az://container/model'),
+            ('abfs', 'abfs://container@acct.dfs.core.windows.net/model'),
+        ]:
+            with self.subTest(scheme=scheme):
+                self.assertNotIn(scheme, registry)
+                with self.assertRaises(MlflowException):
+                    _artifact_repository_registry.get_artifact_repository(uri)
 
 
 if __name__ == '__main__':
