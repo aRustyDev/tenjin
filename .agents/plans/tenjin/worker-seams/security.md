@@ -22,3 +22,8 @@ Qualify the proposed split with these checks:
 Hosted SDK, load, and fault-injection checks remain acceptance gates. [Existing seam bundle](../seams/index.md)
 
 Trace private callers and grant verification through the [interface catalog](contracts.md). Run the [fault scenarios](operations.md#fault-scenarios-for-the-acceptance-record) and [restore sequence](recovery.md#restore-and-reopen--c-10) on a named candidate. Record disabled-mode evidence for every pilot and provider evidence for enabled candidates.
+
+<!-- OBS-v1 -->
+## Worker observability acceptance
+
+Inventory the deployer, scoped observer, independent reviewer and sink custodian. Test intended query access and foreign denial, record sampling and retention, then restore grants and verify disposal. See [Tenjin OBS-v1](../observability.md#task-observe).

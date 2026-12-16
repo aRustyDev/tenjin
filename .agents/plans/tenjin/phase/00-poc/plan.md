@@ -15,3 +15,8 @@ Prove the first production dependency end to end. Using stock `mlflow==3.18.0`, 
 ## Handoff and temporary resources
 
 P04 records the named candidate, stock SDK version, sanitized oracle, fixture provenance, SDK-visible errors, receipts, object/catalog state and pinned file digests. Pass reusable fixtures and reproduction instructions to T01 and upload evidence to T04. Reconcile or explicitly retain uncertain uploads, revoke isolated credentials and retire the isolated D1/R2 resources and local UI fixture after documenting cleanup and required evidence retention. The stage owner records any exceptions before handoff. [Handoff register](../../ROADMAP.md#development-handoffs-and-temporary-work)
+
+<!-- OBS-v1 -->
+## Worker observability acceptance
+
+Keep optional application telemetry off by default. Operational health remains mandatory. Distinguish MLflow experiment metrics from service metrics. P04 reviews scoped receipts. At T02 compare atomic metadata, FTS and outbox commits on retry. T08 joins the selected Prototype paths. Keep T05 and M05 separately gated for the chosen transport, with isolated receivers and no implicit webhook enablement. Preserve T08 → M01 and M07 admission dependencies. See [Tenjin OBS-v1](../../observability.md#task-observe).

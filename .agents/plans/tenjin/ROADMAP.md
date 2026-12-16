@@ -130,3 +130,8 @@ During Production cleanup, keep old entrypoints and compatible schema readers un
 These are future design and acceptance activities. Logical export C-11 is distinct from point-in-time restoration C-10. [Recovery tables](worker-seams/recovery.md) · [Operating gates](worker-seams/operations.md)
 
 The [detailed implementation roadmap](implementation-roadmap/index.md) links each Worker phase spec to task IDs, dependencies, evidence and temporary-work retirement. M07 precedes pilot admission and M04 records post-pilot evidence.
+
+<!-- OBS-v1 -->
+## Worker observability acceptance
+
+Each active role inherits the stage-specific signal contract and operation proof. Embedded work uses the serving host. Preserve explicitly disabled roles and document their activation gate. See [Tenjin OBS-v1](observability.md#task-observe).

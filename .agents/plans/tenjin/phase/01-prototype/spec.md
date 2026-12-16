@@ -17,3 +17,8 @@ The [phase plan](plan.md) defines the temporary resources, evidence handoff and 
 ## Worker specifications
 
 [SSR UI](workers/ui.md) · [MLflow Gateway](workers/gateway.md) · [Metadata Core](workers/core.md) · [Artifact Transfer](workers/artifact-transfer.md) · [Webhook Delivery](workers/webhook-delivery.md) · [Export](workers/export.md) · [Assistant](workers/assistant.md)
+
+<!-- OBS-v1 -->
+## Worker observability acceptance
+
+For Prototype, verify the active Worker and binding paths on an isolated deployment before exit. Keep non-serving fixtures explicitly scoped. Apply this to each selected role before sign-off. See [Tenjin OBS-v1](../../observability.md#task-observe).

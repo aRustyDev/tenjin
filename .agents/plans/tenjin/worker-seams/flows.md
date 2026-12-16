@@ -376,3 +376,8 @@ flowchart LR
 | `L04`, `L05` | Prompts, tool results, and replies are transient in Tenjin. Persist quota state and redacted outcomes. Provider retention and processing are a separate approval for enabling that connection. |
 
 [SQLite-backed Durable Object storage](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/)
+
+<!-- OBS-v1 -->
+## Worker observability acceptance
+
+Carry opaque correlation across the listed boundaries. Inspect automatic capture, exports and retry links with synthetic markers. Treat diagnostic copies as restricted, with sampled records separate from durable audit. See [Tenjin OBS-v1](../observability.md#task-observe).

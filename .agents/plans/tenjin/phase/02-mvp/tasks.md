@@ -19,3 +19,8 @@
 All tasks are proposed. Cross-phase IDs refer to earlier [phase task registers](../../ROADMAP.md). Record candidate, environment and evidence before marking a task passed. [Phase plan](plan.md)
 
 Use the [named interfaces](../../worker-seams/contracts.md#named-interfaces-and-infrastructure) and [fault scenarios](../../worker-seams/operations.md#fault-scenarios-for-the-acceptance-record) for hosted evidence. M04 hands its results to the [production task register](../03-production/tasks.md).
+
+<!-- OBS-v1 -->
+## Worker observability acceptance
+
+For MVP, exercise operational dashboards, owner notification, alert clearing and telemetry loss under the agreed workload. Apply this to each selected role before sign-off. See [Tenjin OBS-v1](../../observability.md#task-observe).

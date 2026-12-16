@@ -16,3 +16,8 @@ All tasks are proposed. Cross-phase IDs refer to earlier [phase task registers](
 Use the F05 download policy for the shared T03/T04 report. The default download must be an attachment. An inline preview, if offered, uses either an isolated origin without Tenjin cookies or a sandbox that excludes scripts and same-origin privileges. [F05 data ledger](../../worker-seams/flows.md#f05--resolve-list-and-download--metadata-core-artifact-transfer)
 
 Use the [pinned method matrix](../../worker-seams/contracts.md#mlflow-3180-public-routes) for T01, the [recovery tables](../../worker-seams/recovery.md) for T02/T04–T07, and the [operating gates](../../worker-seams/operations.md#release-and-recovery-gates) for T08.
+
+<!-- OBS-v1 -->
+## Worker observability acceptance
+
+For Prototype, verify the active Worker and binding paths on an isolated deployment before exit. Keep non-serving fixtures explicitly scoped. Apply this to each selected role before sign-off. See [Tenjin OBS-v1](../../observability.md#task-observe).

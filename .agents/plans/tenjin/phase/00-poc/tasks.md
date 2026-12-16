@@ -13,3 +13,8 @@
 All tasks are proposed. Cross-phase IDs refer to earlier [phase task registers](../../ROADMAP.md). Record candidate, environment and evidence before marking a task passed. [Phase plan](plan.md)
 
 Use the [SDK and transfer contracts](../../worker-seams/contracts.md) and [managed-upload transition table](../../worker-seams/recovery.md) for P01–P06. P07 supplies the transport used by P03.
+
+<!-- OBS-v1 -->
+## Worker observability acceptance
+
+For PoC, capture local operation, denial and recovery evidence. Require deployed telemetry if hosted. Apply this to each selected role before sign-off. See [Tenjin OBS-v1](../../observability.md#task-observe).
