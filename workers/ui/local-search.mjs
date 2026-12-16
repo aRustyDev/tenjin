@@ -46,7 +46,12 @@ export default {
       if (!response.ok) return new Response('Download unavailable',{status:response.status,headers:privateHeaders});
       let destination;
       try {
-        const result=await response.json(); destination=new URL(result.url);
+        const result=await response.json();
+        // A browser redirect cannot attach Transfer's required headers. Hold
+        // such downloads until a header-capable delivery path is available.
+        if (!result || typeof result!=='object' || Array.isArray(result) ||
+            (result.headers !== undefined && (!result.headers || typeof result.headers!=='object' || Array.isArray(result.headers) || Object.keys(result.headers).length))) throw Error('unsupported headers');
+        destination=new URL(result.url);
         if (destination.username || destination.password || destination.hash || (destination.protocol!=='https:' && !(env.LOCAL_LOOPBACK_DOWNLOADS==='1' && destination.protocol==='http:' && destination.hostname==='127.0.0.1'))) throw Error('invalid target');
       } catch { return new Response('Download unavailable',{status:503,headers:privateHeaders}); }
       return new Response(null,{status:302,headers:{...privateHeaders,location:destination.href,'referrer-policy':'no-referrer'}});

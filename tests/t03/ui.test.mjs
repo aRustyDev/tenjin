@@ -44,6 +44,13 @@ test('download requires a scoped session and an allowed Transfer URL', async () 
   assert.equal((await ui.fetch(new Request(path+'&path=other'),env)).status,400);
   assert.equal((await ui.fetch(new Request('http://localhost/runs/download?experiment=ex&run=run&path=../file'),env)).status,400);
   assert.equal(calls,1);
+  env.CORE.fetch=async()=>Response.json({url:'http://127.0.0.1:1234/signed',headers:{}});
+  assert.equal((await ui.fetch(new Request(path),env)).status,302);
+  for (const headers of [{authorization:'secret'},null,[], 'invalid']) {
+    env.CORE.fetch=async()=>Response.json({url:'http://127.0.0.1:1234/signed',headers});
+    const denied=await ui.fetch(new Request(path),env);
+    assert.equal(denied.status,503);assert.equal(denied.headers.get('location'),null);
+  }
   env.CORE.fetch=async()=>Response.json({url:'http://attacker.invalid/'});
   assert.equal((await ui.fetch(new Request(path),env)).status,503);
   env.AUTH.fetch=async()=>new Response(null,{status:401});
