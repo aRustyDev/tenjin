@@ -18,7 +18,20 @@ try {
     const statements=sql.match(/\s*CREATE TRIGGER[\s\S]*?\nEND;|[^;]+;/g) || [];
     for(const statement of statements) if(statement.trim()) await db.prepare(statement).run();
   }
-  for(const path of ['workers/core/schema.sql','workers/core/tracking.sql','workers/core/artifacts.sql','workers/core/registry.sql','workers/core/migrations/0004_local_transactions.sql']) await execute(path);
+  for(const path of ['workers/core/schema.sql','workers/core/tracking.sql','workers/core/artifacts.sql','workers/core/registry.sql']) await execute(path);
+  // Migrate an existing catalog. Backfill must index prior rows without
+  // manufacturing author actions, new events or deliveries.
+  await db.prepare("INSERT INTO experiments VALUES ('hidden','historical')").run();
+  await db.prepare("INSERT INTO runs VALUES ('legacy','hidden','other',1,'historical')").run();
+  await db.prepare("INSERT INTO run_tags VALUES ('legacy','region','south')").run();
+  await db.prepare("INSERT INTO registered_models VALUES ('historical',1)").run();
+  await execute('workers/core/migrations/0004_local_transactions.sql');
+  const backfill = async sql => (await db.prepare(sql).first()).n;
+  assert.equal(await backfill("SELECT count(*) n FROM tracking_search WHERE tracking_search MATCH 'historical'"),2);
+  assert.equal(await backfill("SELECT count(*) n FROM registry_search WHERE registry_search MATCH 'historical'"),1);
+  for (const table of ['registry_events','registry_audit','webhook_deliveries']) {
+    assert.equal(await backfill('SELECT count(*) n FROM '+table),0);
+  }
   await db.prepare('CREATE TABLE fault_counter(count INTEGER NOT NULL)').run();
   await db.prepare('INSERT INTO fault_counter VALUES (0)').run();
   const token='synthetic-local-token-12345';
@@ -42,12 +55,33 @@ try {
   assert.equal((await db.prepare("SELECT count(*) AS n FROM tracking_search WHERE tracking_search MATCH 'north'").first()).n,1);
   assert.equal((await call('runs/set-tag',{run_id:'run',key:'region',value:'south'})).status,200);
   assert.equal((await db.prepare("SELECT count(*) AS n FROM tracking_search WHERE tracking_search MATCH 'north'").first()).n,0);
+  // Fixture-only query. Check that a matching neighbor never appears when
+  // the credential has no grant. Re-evaluate the grant on every invocation.
+  const search = async () => (await db.prepare(`
+    SELECT entity_id FROM tracking_search f JOIN runs r ON r.run_id=f.entity_id
+    JOIN permissions p ON p.experiment_id=r.experiment_id AND p.action='read'
+    JOIN credentials c ON c.id=p.credential_id
+    WHERE tracking_search MATCH ? AND f.entity='tag' AND c.digest=?
+      AND c.expires_at>unixepoch() AND c.revoked=0 ORDER BY entity_id`)
+    .bind('south',digest).all()).results.map(row=>row.entity_id);
+  assert.equal(await backfill("SELECT count(*) n FROM tracking_search WHERE tracking_search MATCH 'south'"),2);
+  assert.deepEqual(await search(),['run']);
+  await db.prepare("INSERT INTO permissions VALUES ('fixture','hidden','read')").run();
+  assert.deepEqual(await search(),['legacy','run']);
+  await db.prepare("DELETE FROM permissions WHERE experiment_id='hidden'").run();
+  assert.deepEqual(await search(),['run']);
+  assert.equal((await call('runs/set-tag',{run_id:'legacy',key:'region',value:'east'})).status,403);
+  assert.equal(await backfill("SELECT count(*) n FROM tracking_search WHERE tracking_search MATCH 'east'"),0);
+  console.log('PASS migration backfill, scoped FTS fixture, grant removal and denied neighbor write');
   // Drop the synthetic FTS target to force a projection failure at the trigger.
   await db.prepare('DROP TABLE registry_search').run();
   assert.equal((await call('registered-models/create',{name:'model'})).status,503);
-  assert.equal(await count('registered_models'),0);
+  assert.deepEqual((await db.prepare('SELECT name FROM registered_models').all()).results,[{name:'historical'}]);
   assert.equal(await count('registry_events'),0);
   await db.prepare('CREATE VIRTUAL TABLE registry_search USING fts5(name, aliases)').run();
+  // Restore the pre-fault projection before retrying. No alias exists yet.
+  await db.prepare("INSERT INTO registry_search(name,aliases) SELECT name,'' FROM registered_models").run();
+  assert.equal(await backfill("SELECT count(*) n FROM registry_search WHERE registry_search MATCH 'historical'"),1);
   assert.equal((await call('registered-models/create',{name:'model'})).status,200);
   assert.equal(await count('registry_events'),1);
   assert.deepEqual((await db.prepare('SELECT actor_id,action FROM registry_audit').all()).results,[{actor_id:'fixture',action:'registered_model.created'}]);
@@ -79,6 +113,27 @@ try {
   assert.equal((await db.prepare("SELECT count(*) AS n FROM registry_search WHERE registry_search MATCH 'champion'").first()).n,1);
   assert.equal(await count('model_version_files'),4);
   assert.equal((await db.prepare("SELECT count(*) AS n FROM registry_audit WHERE actor_id != 'fixture'").first()).n,0);
+  const aliasRead = async () => gateway.fetch(new Request(
+    'http://localhost/api/2.0/mlflow/registered-models/alias?name=model&alias=champion',
+    {headers:{authorization:'Bearer '+token}}));
+  const visibleAlias = await aliasRead();
+  assert.equal(visibleAlias.status,200);
+  assert.equal((await visibleAlias.json()).model_version.version,'2');
+  const retained = async () => Promise.all(['registry_audit','registry_events','webhook_deliveries'].map(count));
+  const initialCounts = await retained();
+  await db.prepare("DELETE FROM permissions WHERE experiment_id='ex' AND action='read'").run();
+  const hiddenAlias = await aliasRead();
+  assert.equal(hiddenAlias.status,404);
+  assert.equal((await hiddenAlias.json()).model_version,undefined);
+  await db.prepare("INSERT INTO permissions VALUES ('fixture','ex','read')").run();
+  await db.prepare("DELETE FROM model_permissions WHERE name='model' AND action='read'").run();
+  const deniedAlias = await aliasRead();
+  assert.equal(deniedAlias.status,403);
+  assert.equal((await deniedAlias.json()).model_version,undefined);
+  await db.prepare("INSERT INTO model_permissions VALUES ('fixture','model','read')").run();
+  assert.equal((await aliasRead()).status,200);
+  assert.deepEqual(await retained(),initialCounts);
+  console.log('PASS source and model grant withdrawal on live alias reads');
   const metric={run_id:'run',key:'accuracy',value:0.5,timestamp:1,step:0};
   assert.equal((await call('runs/log-metric',metric)).status,200);
   assert.equal((await call('runs/log-metric',metric)).status,200);
@@ -99,7 +154,9 @@ try {
   await db.prepare("UPDATE credentials SET expires_at=unixepoch()-1 WHERE id='fixture'").run();
   assert.equal((await create()).status,403);
   assert.equal((await call('runs/log-metric',metric)).status,403);
+  assert.deepEqual(await search(),[]);
   await db.prepare("UPDATE credentials SET expires_at=unixepoch()+300,revoked=1 WHERE id='fixture'").run();
+  assert.deepEqual(await search(),[]);
   assert.equal((await create()).status,403);
   assert.equal((await call('runs/log-metric',metric)).status,403);
   assert.deepEqual(await Promise.all(['model_versions','model_version_files','webhook_deliveries'].map(count)),[5,5,8]);
