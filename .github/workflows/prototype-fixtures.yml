@@ -37,6 +37,7 @@ jobs:
       - name: Run transaction and lineage witnesses
         env:
           PYTHON: ${{ runner.temp }}/fixture-python/bin/python
+          CHROME: /usr/bin/google-chrome
         run: |
           MINIFLARE_MODULE="$(node -e "console.log(require.resolve('miniflare', { paths: [process.argv[1]] }))" "$RUNNER_TEMP/fixture-cf/node_modules/wrangler")"
           export MINIFLARE_MODULE
