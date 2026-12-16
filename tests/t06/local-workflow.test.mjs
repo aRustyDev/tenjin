@@ -79,3 +79,44 @@ test('duplicate admission resolves the original job and conflicting reuse is den
   assert.throws(() => state.admit({...input, fields:['other']}), /conflict/);
   assert.notEqual(state.admit({...input, principal:'other'}).id, first.id);
 });
+
+test('an interrupted first chunk stays private and cannot be replaced on retry', async t => {
+  for (const changed of [false, true]) {
+    const f = fixture();
+    // Fail after the first durable write, before the writer can record a
+    // separate receipt. This works for both raw and self-describing chunks.
+    const write = t.mock.method(f.records, 'set', (key, bytes) => {
+      Map.prototype.set.call(f.records, key, bytes);
+      throw Error('chunk write acknowledgement lost');
+    });
+    await assert.rejects(runExport('job-1', f), /chunk write acknowledgement lost/);
+    write.mock.restore();
+    assert.equal(f.records.size, 1);
+    const [key, bytes] = f.records.entries().next().value;
+    assert.match(key, /\/chunks\/0$/);
+    const original = bytes.slice();
+    const stored = JSON.parse(new TextDecoder().decode(original));
+    const rawPage = Array.isArray(stored);
+    const expected = [{id:1}, {id:2}];
+    assert.deepEqual(rawPage ? stored : stored.rows, expected);
+    assert.equal(f.readyCount(), 0);
+    await assert.rejects(downloadExport('job-1', 'owner', f), /unavailable/);
+
+    if (changed) f.changeFirstPage();
+    if (changed && rawPage) {
+      // A raw page with no cursor metadata cannot safely resume after drift.
+      await assert.rejects(runExport('job-1', f), /immutable object mismatch/);
+      assert.equal(f.readyCount(), 0);
+      assert.deepEqual([...f.records.keys()], [key]);
+      await assert.rejects(downloadExport('job-1', 'owner', f), /unavailable/);
+    } else {
+      assert.equal((await runExport('job-1', f)).status, 'ready');
+      assert.equal(f.readyCount(), 1);
+      const parts = await downloadExport('job-1', 'owner', f);
+      assert.equal(parts.length, 2);
+      assert.deepEqual(JSON.parse(new TextDecoder().decode(parts[0])), expected);
+      assert.deepEqual(JSON.parse(new TextDecoder().decode(parts[1])), [{id:3}]);
+    }
+    assert.deepEqual(f.records.get(key), original);
+  }
+});
