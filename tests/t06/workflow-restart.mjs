@@ -5,8 +5,13 @@ import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {createHash} from 'node:crypto';
 import {exportState} from '../../workers/core/export-state.mjs';
+import {runExport,streamExport} from '../../workers/export/local-workflow.mjs';
+import {r2Objects} from '../../workers/export/r2-objects.mjs';
+import {privateExportReader} from '../../workers/export/private-access.mjs';
 if (!process.env.MINIFLARE_MODULE || process.env.TENJIN_R2_LIVE!=='0') throw Error('local Miniflare and TENJIN_R2_LIVE=0 required');
 const {Miniflare}=await import(pathToFileURL(process.env.MINIFLARE_MODULE).href);
+const takeover=process.argv[2]==='--takeover';
+assert.equal(process.argv.length,takeover ? 3 : 2);
 const files=['tests/t06/workflow-worker.mjs','workers/core/export-state.mjs','workers/export/local-workflow.mjs','workers/export/r2-objects.mjs','workers/export/private-access.mjs','tests/t06/access-core-worker.mjs','workers/core/export-access.mjs'];
 const modules=Object.fromEntries(await Promise.all(files.map(async file=>[file,{type:'esm',contents:await readFile(file,'utf8') }])));
 const directory=await mkdtemp(join(tmpdir(),'tenjin-workflow-restart-'));
@@ -44,22 +49,56 @@ try {
     await new Promise(resolve=>setTimeout(resolve,10));
   }
   assert.equal(fault,true,'injection not reached');
-  assert.ok(await exportState(db).getChunk(job.id,0));
+  const first=await exportState(db).getChunk(job.id,0);
+  assert.equal(first.count,100);
+  const original=await exportState(db).get(job.id);
+  assert.equal(original.status,'running');
   await mf.dispose(); mf=null;
   mf=new Miniflare(config);
   db=await mf.getD1Database('DB','t06-workflow');
   worker=await mf.getWorker('t06-workflow');
-  let status;
-  for(let i=0;i<150;i++) {
-    status=await (await worker.fetch(new Request(url))).json();
-    if(status.status==='complete'||status.status==='errored') break;
-    await new Promise(resolve=>setTimeout(resolve,100));
-  }
-  if (status.status!=='complete') {
-    console.log(`BLOCKED local Workflow did not complete within 15 seconds after runtime restart (status ${status.status})`);
-    process.exitCode=2;
+  const state=exportState(db);
+  assert.deepEqual(await state.getChunk(job.id,0),first);
+  if (takeover) {
+    // A separate recovery control. Never substitute it for automatic resume.
+    const objects=r2Objects(await mf.getR2Bucket('EXPORTS','t06-workflow'));
+    const bearer=`Bearer ${token}`;
+    const reader=privateExportReader(await mf.getWorker('core'),bearer);
+    const clock=()=>Math.floor(Date.now()/1000);
+    const stale={owner:original.claimOwner,fence:original.fence};
+    assert.equal(await state.claim(job.id,'replacement',clock(),300),null);
+    await assert.rejects(streamExport(job.id,bearer,{state,reader,objects}),/export unavailable/);
+    // Only the disposable ledger advances to lease expiry.
+    const expiry=await db.prepare("UPDATE export_jobs SET claim_expires=? WHERE id=? AND status='running' AND fence=?")
+      .bind(clock(),job.id,stale.fence).run();
+    assert.equal(expiry.meta.changes,1);
+    const next=await state.claim(job.id,'replacement',clock(),300);
+    assert.equal(next.fence,stale.fence+1);
+    const claim={owner:next.claimOwner,fence:next.fence};
+    await assert.rejects(runExport(job.id,{state,reader,objects,claim:stale,clock}),/claim lost/);
+    assert.equal((await runExport(job.id,{state,reader,objects,claim,clock})).status,'ready');
+    assert.deepEqual(await state.getChunk(job.id,0),first);
+    const second=await state.getChunk(job.id,1);
+    assert.equal(second.fence,claim.fence);
+    assert.equal(second.count,1);
+    assert.deepEqual(await new Response(await streamExport(job.id,bearer,{state,reader,objects})).json(),
+      Array.from({length:101},(_,i)=>({id:`allowed-${i+1}`})));
+    await db.prepare("DELETE FROM permissions WHERE credential_id='owner' AND action='export'").run();
+    await assert.rejects(streamExport(job.id,bearer,{state,reader,objects}),/denied/);
+    console.log('PASS explicit takeover after simulated lease expiry, stale owner fenced, 101 rows and revocation checked');
   } else {
-    assert.equal((await exportState(db).get(job.id)).status,'ready');
-    console.log('PASS local Workflow runtime restart after page checkpoint and lost acknowledgement');
+    let status;
+    for(let i=0;i<150;i++) {
+      status=await (await worker.fetch(new Request(url))).json();
+      if(status.status==='complete'||status.status==='errored') break;
+      await new Promise(resolve=>setTimeout(resolve,100));
+    }
+    if (status.status!=='complete') {
+      console.log(`BLOCKED local Workflow did not complete within 15 seconds after runtime restart (status ${status.status})`);
+      process.exitCode=2;
+    } else {
+      assert.equal((await exportState(db).get(job.id)).status,'ready');
+      console.log('PASS local Workflow runtime restart after page checkpoint and lost acknowledgement');
+    }
   }
 } finally {await mf?.dispose();await rm(directory,{recursive:true,force:true});}
