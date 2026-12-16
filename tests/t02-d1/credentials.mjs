@@ -27,6 +27,12 @@ try {
  const failed={prepare:db.prepare.bind(db),async batch(){throw Error('write failed')}};
  await assert.rejects(install(failed,absent));
  assert.equal(await db.prepare('SELECT count(*) n FROM credentials WHERE id=?').bind(absent.credential_id).first('n'),0);
+ assert.equal(await verifyRevoked(db,absent),true);
+ await revoke(db,absent);
+ await db.prepare('INSERT INTO experiment_creators VALUES (?)').bind(absent.credential_id).run();
+ assert.equal(await verifyRevoked(db,absent),false);
+ await assert.rejects(revoke(db,absent));
+ await db.prepare('DELETE FROM experiment_creators WHERE credential_id=?').bind(absent.credential_id).run();
  // Simulate a committed D1 batch whose response is lost.
  let loseNext=true;
  const lost={prepare:db.prepare.bind(db),async batch(statements){const result=await db.batch(statements);if(loseNext){loseNext=false;throw Error('lost response')}return result}};
@@ -41,6 +47,8 @@ try {
  assert.equal(await verify(db,f,{experimentId:id}),true);
  assert.equal((await call('experiments/create',{name:'other'})).status,403);
  assert.equal((await call('runs/create',{experiment_id:id})).status,200);
+ assert.equal((await call('registered-models/create',{name:f.model_name})).status,200);
+ assert.equal((await call('registered-models/create',{name:'neighbor-model'})).status,403);
  await db.prepare("INSERT INTO experiments VALUES ('neighbor','neighbor')").run();
  assert.equal((await call('runs/create',{experiment_id:'neighbor'})).status,403);
  loseNext=true;

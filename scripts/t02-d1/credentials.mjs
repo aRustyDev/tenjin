@@ -39,6 +39,7 @@ export async function verify(db, f, {experimentId} = {}) {
 
 export async function install(db, f) {
   const id=f.credential_id;
+  if (!Number.isSafeInteger(f.expires_at) || f.expires_at <= Math.floor(Date.now()/1000)) throw Error('fixture credential expired');
   try {
     await db.batch([
       query(db,'INSERT INTO credentials(id,digest,revoked,expires_at) VALUES (?,?,0,?)',id,f.digest,f.expires_at),
@@ -46,10 +47,10 @@ export async function install(db, f) {
       query(db,'INSERT INTO model_permissions(credential_id,name,action) VALUES (?,?,?)',id,f.model_name,'read'),
       query(db,'INSERT INTO model_permissions(credential_id,name,action) VALUES (?,?,?)',id,f.model_name,'write')
     ]);
-  } catch (error) {
+  } catch {
     // The response may be lost after commit. Never repeat an ambiguous write.
     try { if (await verify(db,f)) return; } catch {}
-    throw new Error('fixture install failed or is ambiguous; inspect and revoke before retry', {cause:error});
+    throw new Error('fixture install failed or is ambiguous; inspect and revoke before retry');
   }
   if (!await verify(db,f)) throw Error('fixture install verification failed');
 }
@@ -58,9 +59,9 @@ export async function scopeExperiment(db, f, experimentId) {
   if (typeof experimentId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(experimentId)) throw Error('invalid experiment id');
   // Drop creation authority even when ownership or grant verification fails.
   try { await query(db,'DELETE FROM experiment_creators WHERE credential_id=?',f.credential_id).run(); }
-  catch (error) {
+  catch {
     try { if (await verify(db,f,{experimentId})) return; } catch {}
-    throw new Error('creator retirement is ambiguous; inspect and revoke', {cause:error});
+    throw new Error('creator retirement is ambiguous; inspect and revoke');
   }
   if (!await verify(db,f,{experimentId})) throw Error('experiment scope verification failed; revoke fixture');
 }
@@ -68,6 +69,7 @@ export async function scopeExperiment(db, f, experimentId) {
 export async function revoke(db, f) {
   const id=f.credential_id;
   const identity = await query(db,'SELECT digest,expires_at FROM credentials WHERE id=?',id).first();
+  if (!identity && await verifyRevoked(db,f)) return;
   if (!identity || identity.digest !== f.digest || identity.expires_at !== f.expires_at)
     throw Error('fixture recovery handle does not match database identity');
   try {
@@ -77,15 +79,15 @@ export async function revoke(db, f) {
       query(db,'DELETE FROM permissions WHERE credential_id=?',id),
       query(db,'DELETE FROM model_permissions WHERE credential_id=?',id)
     ]);
-  } catch (error) {
+  } catch {
     try { if (await verifyRevoked(db,f)) return; } catch {}
-    throw new Error('fixture revocation failed or is ambiguous; inspect and retry', {cause:error});
+    throw new Error('fixture revocation failed or is ambiguous; inspect and retry');
   }
   if (!await verifyRevoked(db,f)) throw Error('fixture revocation verification failed');
 }
 
 export async function verifyRevoked(db, f) {
   const [credentials,creators,permissions,models] = await state(db,f);
-  return same(credentials,[{digest:f.digest,revoked:1,expires_at:f.expires_at}]) &&
+  return (credentials.length === 0 || same(credentials,[{digest:f.digest,revoked:1,expires_at:f.expires_at}])) &&
     creators.length === 0 && permissions.length === 0 && models.length === 0;
 }
