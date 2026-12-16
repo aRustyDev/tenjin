@@ -12,6 +12,7 @@ function adapter(sqlite) {
   return {prepare(sql){return {bind(...args){const stmt=sqlite.prepare(sql);return {
     async first(){return stmt.get(...args)??null;},
     async run(){return {meta:{changes:Number(stmt.run(...args).changes)}};},
+    async all(){return {results:stmt.all(...args)};},
   };}};}};
 }
 function request(token,path,body) {
@@ -22,6 +23,7 @@ test('private Core admission and stream recheck each scoped grant and credential
   const sqlite=new DatabaseSync(':memory:');
   try {
     for(const file of ['workers/core/schema.sql','workers/core/migrations/0008_export_jobs.sql']) sqlite.exec(readFileSync(file,'utf8'));
+    sqlite.exec("CREATE TABLE runs(run_id TEXT PRIMARY KEY,experiment_id TEXT NOT NULL,user_id TEXT NOT NULL,start_time INTEGER NOT NULL,run_name TEXT NOT NULL); INSERT INTO runs VALUES ('run-a','one','private-a',1,'A'),('run-neighbor','three','private-neighbor',2,'B'),('run-late','two','private-c',3,'C');");
     const digest=t=>createHash('sha256').update(t).digest('hex');
     const owner='fixture-owner-token-123456', neighbor='fixture-neighbor-token-123';
     sqlite.prepare('INSERT INTO credentials VALUES (?,?,0,?)').run('owner',digest(owner),100);
@@ -35,14 +37,21 @@ test('private Core admission and stream recheck each scoped grant and credential
     assert.equal(admitted.headers.get('cache-control'),'no-store');
     const job=await admitted.json();
     assert.equal((await (await service.fetch(request(owner,'/internal/export/admit',body))).json()).id,job.id);
-    assert.equal((await service.fetch(request(owner,'/internal/export/admit',{...body,fields:['other']}))).status,409);
+    assert.equal((await service.fetch(request(owner,'/internal/export/admit',{...body,fields:['run_name']}))).status,409);
+    assert.equal((await service.fetch(request(owner,'/internal/export/admit',{...body,requestId:'invalid',fields:['password']}))).status,400);
     const route=`/internal/export/status/${job.id}`;
     assert.equal((await service.fetch(request(neighbor,route))).status,404);
     assert.equal((await service.fetch(request(owner,route))).status,200);
     const claim=await state.claim(job.id,'worker',10,100);
     const records=new Map();
     const objects={async get(k){return records.get(k)??null;},async putIfAbsent(k,v){if(records.has(k))return false;records.set(k,v.slice());return true;}};
-    const reader=privateExportReader(service,`Bearer ${owner}`,async()=>({rows:[{id:1}],next:null}));
+    const reader=privateExportReader(service,`Bearer ${owner}`);
+    const injected=await service.fetch(request(owner,`/internal/export/page/${job.id}`,{cursor:null,fields:['user_id'],experimentIds:['three']}));
+    assert.deepEqual(await injected.json(),{rows:[{id:'run-a'}],next:null});
+    assert.equal((await service.fetch(request(neighbor,`/internal/export/page/${job.id}`,{cursor:null}))).status,404);
+    const raceDb={prepare(sql){const statement=db.prepare(sql);return {bind(...args){const bound=statement.bind(...args);if(!sql.startsWith('SELECT r.rowid')) return bound;return {...bound,async all(){const result=await bound.all();sqlite.prepare("DELETE FROM permissions WHERE credential_id='owner' AND experiment_id='two' AND action='read'").run();return result;}};}};}};
+    assert.equal((await exportAccess(raceDb,()=>10).fetch(request(owner,`/internal/export/page/${job.id}`,{cursor:null}))).status,404);
+    sqlite.prepare("INSERT INTO permissions VALUES ('owner','two','read')").run();
     await runExport(job.id,{state,reader,objects,claim:{owner:'worker',fence:claim.fence},clock:()=>11});
     await assert.rejects(streamExport(job.id,`Bearer ${neighbor}`,{state,reader,objects}),/denied/);
     const stream=await streamExport(job.id,`Bearer ${owner}`,{state,reader,objects});

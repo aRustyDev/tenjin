@@ -20,6 +20,8 @@ try {
     const sql=await readFile(file,'utf8');
     await db.batch(sql.split(';').map(s=>s.trim()).filter(Boolean).map(s=>db.prepare(s)));
   }
+  await db.prepare('CREATE TABLE runs(run_id TEXT PRIMARY KEY,experiment_id TEXT NOT NULL,user_id TEXT NOT NULL,start_time INTEGER NOT NULL,run_name TEXT NOT NULL)').run();
+  await db.prepare("INSERT INTO runs VALUES ('one-run','one','private',1,'A'),('neighbor-run','neighbor','secret',2,'B')").run();
   const token='fixture-private-token-123456', digest=createHash('sha256').update(token).digest('hex');
   await db.prepare('INSERT INTO credentials VALUES (?,?,0,?)').bind('owner',digest,Math.floor(Date.now()/1000)+300).run();
   await db.prepare("INSERT INTO permissions VALUES ('owner','one','read'),('owner','one','export')").run();
@@ -30,6 +32,8 @@ try {
   const job=await response.json();
   const path=`/internal/export/status/${job.id}`;
   assert.equal((await caller.fetch(req(path))).status,200);
+  const page=await caller.fetch(req(`/internal/export/page/${job.id}`,{cursor:null,fields:['user_id'],experimentIds:['neighbor']}));
+  assert.deepEqual(await page.json(),{rows:[{id:'one-run'}],next:null});
   await db.prepare("DELETE FROM permissions WHERE credential_id='owner' AND action='read'").run();
   assert.equal((await caller.fetch(req(path))).status,404);
   console.log('PASS private Worker service binding enforces live scoped Core access');
