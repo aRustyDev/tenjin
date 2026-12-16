@@ -25,16 +25,26 @@ export async function runExport(jobId, {state, reader, objects}, hooks = {}) {
   const chunks = [];
   for (let ordinal = 0; ; ordinal++) {
     if (ordinal >= job.maxPages) throw Error('page limit exceeded');
-    // The reader checks current initiating authority for each page.
-    const page = await reader.page(job, cursor);
-    const bytes = encoder.encode(JSON.stringify(page.rows));
+    await reader.authorize(job);
     const key = `${jobId}/chunks/${ordinal}`;
-    await storeImmutable(objects, key, bytes);
-    const item = {key, size: bytes.byteLength, digest: await digest(bytes), count: page.rows.length, next: page.next};
+    const metadataKey = `${key}.meta`;
+    const metadata = await objects.get(metadataKey);
+    let item;
+    if (metadata !== null) {
+      item = JSON.parse(new TextDecoder().decode(metadata));
+      if (item.key !== key || item.cursor !== cursor) throw Error('chunk metadata mismatch');
+    } else {
+      // The reader also checks current initiating authority for each new page.
+      const page = await reader.page(job, cursor);
+      const bytes = encoder.encode(JSON.stringify(page.rows));
+      item = {key, cursor, size: bytes.byteLength, digest: await digest(bytes), count: page.rows.length, next: page.next};
+      await storeImmutable(objects, key, bytes);
+      await storeImmutable(objects, metadataKey, encoder.encode(JSON.stringify(item)));
+    }
     await verify(objects, item);
     chunks.push(item);
     await hooks.afterChunk?.(ordinal);
-    cursor = page.next;
+    cursor = item.next;
     if (cursor === null) break;
   }
   const manifest = {version: 1, jobId, bounds: job.bounds, fields: job.fields, chunks};
@@ -45,6 +55,9 @@ export async function runExport(jobId, {state, reader, objects}, hooks = {}) {
   for (const item of chunks) await verify(objects, item);
   await reader.authorize(job);
   await hooks.beforeReady?.();
+  await verify(objects, entry);
+  for (const item of chunks) await verify(objects, item);
+  await reader.authorize(job);
   await state.markReady(jobId, entry);
   return {jobId, status: 'ready', manifest: entry};
 }
