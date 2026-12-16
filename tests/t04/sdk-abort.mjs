@@ -48,13 +48,13 @@ try {
   await db.prepare("INSERT INTO runs VALUES ('run1', 'alpha')").run();
   for (const role of ['read', 'upload']) await db.prepare('INSERT INTO permissions VALUES (?, ?, ?)').bind('test', 'alpha', role).run();
   await db.prepare(`CREATE TRIGGER fail_publication BEFORE UPDATE OF state ON artifact_uploads WHEN NEW.state='available' BEGIN SELECT RAISE(ABORT, 'injected'); END`).run();
-  let aborts = 0;
+  const aborts = [];
   const proxy = createServer(async (request, response) => {
-    if (request.url.includes('/mpu/abort/')) aborts++;
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     const result = await mf.dispatchFetch('http://gateway.local' + request.url, { method: request.method,
       headers: request.headers, ...(chunks.length ? { body: Buffer.concat(chunks) } : {}) });
+    if (request.url.includes('/mpu/abort/')) aborts.push({body: JSON.parse(Buffer.concat(chunks)), status: result.status});
     response.writeHead(result.status, Object.fromEntries(result.headers.entries())).end(Buffer.from(await result.arrayBuffer()));
   });
   await new Promise(resolve => proxy.listen(0, '127.0.0.1', resolve));
@@ -69,6 +69,7 @@ try {
     assert.equal(code,0);
     const row = await db.prepare('SELECT * FROM artifact_uploads WHERE path=?').bind(directory + '/report.html').first();
     assert.equal(row.storage_profile, expectedProfile);
+    assert.deepEqual(aborts.filter(attempt => attempt.body.upload_id === row.upload_id).map(attempt => attempt.status), [409]);
     assert.equal(row.state,'completing'); assert.equal(expectedStorage.objects.size,1);
     await db.prepare('DROP TRIGGER fail_publication').run();
     await db.prepare('UPDATE artifact_uploads SET claim_expires_at=0 WHERE upload_id=?').bind(row.upload_id).run();
@@ -89,7 +90,7 @@ try {
     console.log(`PASS SDK abort and recovery for ${expectedProfile}`);
     if (directory === 'model') await db.prepare(`CREATE TRIGGER fail_publication BEFORE UPDATE OF state ON artifact_uploads WHEN NEW.state='available' BEGIN SELECT RAISE(ABORT, 'injected'); END`).run();
     }
-    assert.equal(aborts,2);
+    assert.equal(aborts.length,2);
   } finally { await new Promise(resolve => proxy.close(resolve)); }
 } finally {
   await mf.dispose();
