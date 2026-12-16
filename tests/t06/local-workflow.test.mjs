@@ -8,10 +8,12 @@ function fixture() {
   const records = new Map();
   const job = {id:'job-1', status:'pending', bounds:{upper:3}, fields:['id'], maxPages:4};
   let allowed = true, readyCount = 0, requests = 0, firstRows = [{id:1},{id:2}];
-  const receipts = new Map();
+  const receipts = new Map(), intents = new Map();
   const state = {
     async get(id) { return id === job.id ? job : null; },
     async assertClaim(_id, owner, fence) { if (owner !== 'worker' || fence !== 1) throw Error('claim lost'); },
+    async getIntent(_id, ordinal) { return intents.get(ordinal) ?? null; },
+    async putIntent(_id, ordinal, item) { if (!intents.has(ordinal)) intents.set(ordinal,item); return intents.get(ordinal); },
     async getChunk(_id, ordinal) { return receipts.get(ordinal) ?? null; },
     async commitChunk(_id, ordinal, item) { const old=receipts.get(ordinal); if (old && JSON.stringify(old)!==JSON.stringify(item)) throw Error('chunk receipt conflict'); receipts.set(ordinal,item); },
     async markReady(id, manifest) { assert.equal(id, job.id); if (job.status !== 'ready') {job.status = 'ready'; job.manifest = manifest; readyCount++;} },

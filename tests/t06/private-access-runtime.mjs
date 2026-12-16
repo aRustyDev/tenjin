@@ -17,7 +17,7 @@ try {
   ]});
   const db=await mf.getD1Database('DB','core');
   await db.prepare('CREATE TABLE runs(run_id TEXT PRIMARY KEY,experiment_id TEXT NOT NULL,user_id TEXT NOT NULL,start_time INTEGER NOT NULL,run_name TEXT NOT NULL)').run();
-  for(const file of ['workers/core/schema.sql','workers/core/migrations/0008_export_jobs.sql']) {
+  for(const file of ['workers/core/schema.sql','workers/core/migrations/0008_export_jobs.sql','workers/core/migrations/0009_export_page_intents.sql']) {
     const sql=await readFile(file,'utf8');
     await db.batch(sql.match(/\s*(?:CREATE TRIGGER\b[\s\S]*?\bEND|[^;]+);/g).map(s=>db.prepare(s)));
   }

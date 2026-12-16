@@ -34,12 +34,25 @@ export function exportState(db) {
       const row = await db.prepare("SELECT id FROM export_jobs WHERE id=? AND status='running' AND claim_owner=? AND fence=? AND claim_expires>?").bind(id,owner,fence,now).first();
       if (!row) throw Error('claim lost');
     },
+    async getIntent(id, ordinal) {
+      const row = await db.prepare('SELECT envelope_json FROM export_page_intents WHERE job_id=? AND ordinal=?').bind(id,ordinal).first();
+      return row?.envelope_json ?? null;
+    },
+    async putIntent(id, ordinal, envelope, owner, fence, now) {
+      const result = await db.prepare("INSERT OR IGNORE INTO export_page_intents (job_id,ordinal,envelope_json) SELECT id,?,? FROM export_jobs WHERE id=? AND status='running' AND claim_owner=? AND fence=? AND claim_expires>?").bind(ordinal,envelope,id,owner,fence,now).run();
+      if (!result.meta.changes) await this.assertClaim(id,owner,fence,now);
+      const saved = await this.getIntent(id,ordinal);
+      if (!saved) throw Error('intent missing');
+      return saved;
+    },
     async getChunk(id, ordinal) {
       const row = await db.prepare('SELECT receipt_json FROM export_chunks WHERE job_id=? AND ordinal=?').bind(id,ordinal).first();
       return row ? JSON.parse(row.receipt_json) : null;
     },
     async commitChunk(id, ordinal, item, owner, fence, now) {
-      if (!Number.isSafeInteger(ordinal) || ordinal < 0 || item?.fence !== fence || item?.key !== `${id}/attempts/${fence}/chunks/${ordinal}`) throw Error('invalid chunk receipt');
+      if (!Number.isSafeInteger(ordinal) || ordinal < 0 || !Number.isSafeInteger(item?.fence) || item?.key !== `${id}/attempts/${item.fence}/chunks/${ordinal}`) throw Error('invalid chunk receipt');
+      const intent = await this.getIntent(id,ordinal);
+      if (!intent || JSON.parse(intent).fence !== item.fence) throw Error('intent missing');
       const json = JSON.stringify(item);
       const result = await db.prepare("INSERT OR IGNORE INTO export_chunks (job_id,ordinal,receipt_json) SELECT id,?,? FROM export_jobs WHERE id=? AND status='running' AND claim_owner=? AND fence=? AND claim_expires>?").bind(ordinal,json,id,owner,fence,now).run();
       if (result.meta.changes === 1) return;
