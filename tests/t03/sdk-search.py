@@ -8,11 +8,12 @@ if os.environ.get('TENJIN_MANY'):
     found = []
     while True:
         page = client.search_runs(['a'], max_results=1000, page_token=token)
-        found.extend(run.info.run_id for run in page)
+        found.extend((run.info.run_id, run.info.start_time) for run in page)
         token = page.token
         if not token:
             break
-    assert len(found) == 27 and len(set(found)) == 27
+    assert len(found) == 27 and len({run_id for run_id, _ in found}) == 27
+    assert found == sorted(found, key=lambda run: (-run[1], run[0]))
     print('PASS stock SDK traverses bounded pages')
     raise SystemExit(0)
 first = client.search_runs(['a', 'b'], filter_string="tags.region = 'north'", max_results=1)

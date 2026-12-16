@@ -9,6 +9,13 @@ const hydrateRuns = `(() => {
   for (const name of data.suggestions || []) {
     const item = document.createElement('li'); item.textContent = name; suggestions.appendChild(item);
   }
+  for (const form of document.querySelectorAll('form[action="/runs/download"]')) {
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      const params = new URLSearchParams(new FormData(form));
+      window.location.assign('/runs/download?' + params.toString());
+    });
+  }
   document.documentElement.dataset.hydrated = 'true';
 })();`;
 const sameToken = (a,b) => {
@@ -26,6 +33,23 @@ export default {
     const url = new URL(request.url);
     if (request.method === 'GET' && url.pathname === '/assets/runs-hydrate.js') {
       return new Response(hydrateRuns,{headers:{...privateHeaders,'content-type':'application/javascript; charset=utf-8','x-content-type-options':'nosniff'}});
+    }
+    if (request.method === 'GET' && url.pathname === '/runs/download') {
+      const params=url.searchParams;
+      if ([...params.keys()].some(k=>!['experiment','run','path'].includes(k) || params.getAll(k).length!==1)) return new Response('Invalid request',{status:400,headers:privateHeaders});
+      const experiment=params.get('experiment'),run=params.get('run'),path=params.get('path');
+      const validId=value=>typeof value==='string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+      const parts=typeof path==='string' ? path.split('/') : [];
+      if (!validId(experiment) || !validId(run) || !parts.length || parts.length>32 || parts.some(part=>!part || part==='.' || part==='..' || !/^[A-Za-z0-9_.-]{1,200}$/.test(part))) return new Response('Invalid request',{status:400,headers:privateHeaders});
+      const target=`http://core.local/api/2.0/mlflow-artifacts/presigned/experiments/${experiment}/runs/${run}/artifacts/${parts.map(encodeURIComponent).join('/')}`;
+      const response=await env.CORE.fetch(new Request(target,{headers:{authorization}}));
+      if (!response.ok) return new Response('Download unavailable',{status:response.status,headers:privateHeaders});
+      let destination;
+      try {
+        const result=await response.json(); destination=new URL(result.url);
+        if (destination.username || destination.password || destination.hash || (destination.protocol!=='https:' && !(env.LOCAL_LOOPBACK_DOWNLOADS==='1' && destination.protocol==='http:' && destination.hostname==='127.0.0.1'))) throw Error('invalid target');
+      } catch { return new Response('Download unavailable',{status:503,headers:privateHeaders}); }
+      return new Response(null,{status:302,headers:{...privateHeaders,location:destination.href,'referrer-policy':'no-referrer'}});
     }
     if (request.method === 'POST' && url.pathname === '/runs/tags') {
       // The trusted auth binding must provide the session-bound CSRF value.
@@ -52,10 +76,10 @@ export default {
       const upstream=await env.CORE.fetch(new Request(target,{headers:{authorization}}));
       if (!upstream.ok) return new Response('Search unavailable',{status:upstream.status,headers:privateHeaders});
       const result=await upstream.json();
-      const rows=(result.runs || []).map(run=>`<li>${escape(run.run_name)}</li>`).join('');
+      const rows=(result.runs || []).map(run=>`<li>${escape(run.run_name)}<form action="/runs/download" method="get"><input type="hidden" name="experiment" value="${escape(run.experiment_id)}"><input type="hidden" name="run" value="${escape(run.run_id)}"><input name="path" aria-label="Artifact path" required><button type="submit">Download</button></form></li>`).join('');
       // Escape HTML-significant bytes even in non-executable hydration data.
       const data=JSON.stringify(result).replace(/[<>&]/g,c=>({'<':'\\u003c','>':'\\u003e','&':'\\u0026'}[c]));
-      return new Response(`<!doctype html><title>Runs</title><ul>${rows}</ul><span id="run-count"></span><ul id="run-suggestions"></ul><script type="application/json" id="run-data">${data}</script><script src="/assets/runs-hydrate.js" defer></script>`,{headers:{...privateHeaders,'content-type':'text/html; charset=utf-8','content-security-policy':"default-src 'none'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'",'x-content-type-options':'nosniff'}});
+      return new Response(`<!doctype html><title>Runs</title><ul>${rows}</ul><span id="run-count"></span><ul id="run-suggestions"></ul><script type="application/json" id="run-data">${data}</script><script src="/assets/runs-hydrate.js" defer></script>`,{headers:{...privateHeaders,'content-type':'text/html; charset=utf-8','content-security-policy':"default-src 'none'; script-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",'x-content-type-options':'nosniff','referrer-policy':'no-referrer'}});
     }
     const target = new URL('http://core.local/api/2.0/mlflow/registered-models/search');
     for (const name of ['max_results','page_token','filter']) if (url.searchParams.has(name)) target.searchParams.set(name,url.searchParams.get(name));
