@@ -6,6 +6,35 @@ import {existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
+export function devtoolsSession(ws) {
+  let next=0, failure;
+  const pending=new Map(), events=[];
+  const fail=()=>{
+    failure ||= new Error('Chrome DevTools connection closed');
+    for(const promise of pending.values()) promise.reject(failure);
+    pending.clear();
+  };
+  ws.addEventListener('close',fail);
+  ws.addEventListener('error',fail);
+  ws.addEventListener('message',event=>{
+    const msg=JSON.parse(event.data);
+    if(msg.id) {
+      const promise=pending.get(msg.id);
+      if(!promise) return;
+      pending.delete(msg.id);
+      if(msg.error) promise.reject(Error(msg.error.message)); else promise.resolve(msg.result);
+    } else events.push(msg);
+  });
+  const command=(method,params={},sessionId)=>new Promise((resolve,reject)=>{
+    if(failure || ws.readyState !== WebSocket.OPEN) return reject(failure || new Error('Chrome DevTools connection is not open'));
+    const id=++next;
+    pending.set(id,{resolve,reject});
+    try { ws.send(JSON.stringify({id,method,params,...(sessionId?{sessionId}:{})})); }
+    catch(error) { pending.delete(id); reject(error); }
+  });
+  return {command,events};
+}
+
 export async function browserDownload(base, expected) {
   const profile=await mkdtemp(join(tmpdir(),'tenjin-joined-browser-'));
   let child,ws,childClosed,spawnError;
@@ -24,9 +53,7 @@ export async function browserDownload(base, expected) {
   if(spawnError) throw spawnError;
   const [port,browserPath]=(await readFile(active,'utf8')).trim().split('\n');
   ws=new WebSocket(`ws://127.0.0.1:${port}${browserPath}`);await new Promise((resolve,reject)=>{ws.addEventListener('open',resolve,{once:true});ws.addEventListener('error',reject,{once:true});});
-  let next=0;const pending=new Map(),events=[];
-  ws.addEventListener('message',event=>{const msg=JSON.parse(event.data);if(msg.id){const promise=pending.get(msg.id);pending.delete(msg.id);if(msg.error)promise.reject(Error(msg.error.message));else promise.resolve(msg.result);}else events.push(msg);});
-  const command=(method,params={},sessionId)=>new Promise((resolve,reject)=>{const id=++next;pending.set(id,{resolve,reject});ws.send(JSON.stringify({id,method,params,...(sessionId?{sessionId}:{})}));});
+  const {command,events}=devtoolsSession(ws);
   await command('Browser.setDownloadBehavior',{behavior:'allowAndName',downloadPath:profile,eventsEnabled:true});
   const {targetId}=await command('Target.createTarget',{url:'about:blank'});
   const {sessionId}=await command('Target.attachToTarget',{targetId,flatten:true});
