@@ -102,3 +102,28 @@ test('new claimant reuses a committed old-fence page after the source changes', 
     assert.equal((await state.getChunk(job.id,1)).fence,current.fence);
   } finally {sqlite.close();}
 });
+
+test('takeover ignores a complete old-fence object without a receipt', async () => {
+  const sqlite=new DatabaseSync(':memory:');
+  try {
+    sqlite.exec(readFileSync(new URL('../../workers/core/migrations/0008_export_jobs.sql',import.meta.url),'utf8'));
+    const state=exportState(adapter(sqlite));
+    const job=await state.admit({principal:'owner',requestId:'uncommitted',bounds:{upper:2},fields:['id'],maxPages:2});
+    const old=await state.claim(job.id,'old',10,5);
+    let time=11, value=1, reads=0;
+    const records=new Map();
+    const objects={async get(k){return records.get(k)??null;},async putIfAbsent(k,v){if(records.has(k))return false;records.set(k,v.slice());return true;}};
+    const reader={async authorize(){},async page(){reads++;return {rows:[{id:value}],next:null};}};
+    await assert.rejects(runExport(job.id,{state,reader,objects,claim:{owner:'old',fence:old.fence},clock:()=>time},{afterChunkPut(){throw Error('put acknowledged lost');}}),/put acknowledged lost/);
+    assert.ok(records.has(`${job.id}/attempts/${old.fence}/chunks/0`));
+    assert.equal(await state.getChunk(job.id,0),null);
+    time=15; value=99;
+    const current=await state.claim(job.id,'new',time,10);
+    await runExport(job.id,{state,reader,objects,claim:{owner:'new',fence:current.fence},clock:()=>time});
+    assert.equal(reads,2);
+    assert.equal((await state.getChunk(job.id,0)).fence,current.fence);
+    const chunks=await downloadExport(job.id,'owner',{state,reader,objects});
+    assert.deepEqual(JSON.parse(new TextDecoder().decode(chunks[0])),[{id:99}]);
+    assert.ok(records.has(`${job.id}/attempts/${old.fence}/chunks/0`));
+  } finally {sqlite.close();}
+});
