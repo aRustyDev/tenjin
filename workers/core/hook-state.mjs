@@ -50,3 +50,27 @@ export async function deadLetter(db, id, fence, now) {
     WHERE delivery_id=? AND outcome='pending' AND fence=? AND lease_until>? RETURNING outcome`).bind(id,fence,now).first();
   return row !== null;
 }
+
+// These private functions require a caller that has authenticated the transport
+// scope and read a committed authoritative attempt receipt. A queue hint or an
+// unauthenticated callback is not a settlement receipt.
+export async function bindTransport(db, scope, id, event, subscription, revision, generation = 0) {
+  assertId(scope); assertId(id); assertId(event); assertId(subscription);
+  if (!Number.isSafeInteger(revision) || revision < 1 || !Number.isSafeInteger(generation) || generation < 0) throw new TypeError('invalid identity');
+  const row = await db.prepare(`UPDATE hook_receipts SET transport_scope=?
+    WHERE delivery_id=? AND event_id=? AND subscription_id=? AND subscription_revision=? AND generation=?
+      AND (transport_scope IS NULL OR transport_scope=?) RETURNING delivery_id`)
+    .bind(scope,id,event,subscription,revision,generation,scope).first();
+  return row !== null;
+}
+
+export async function projectSettlement(db, scope, id, event, subscription, revision, generation, epoch, outcome) {
+  assertId(scope); assertId(id); assertId(event); assertId(subscription);
+  if (!Number.isSafeInteger(revision) || revision < 1 || !Number.isSafeInteger(generation) || generation < 0 ||
+      !Number.isSafeInteger(epoch) || epoch < 1 || !['pending','success','failed','exhausted'].includes(outcome)) throw new TypeError('invalid transport receipt');
+  const row = await db.prepare(`UPDATE hook_receipts SET outcome=?,transport_epoch=?
+    WHERE transport_scope=? AND delivery_id=? AND event_id=? AND subscription_id=? AND subscription_revision=? AND generation=?
+      AND ((outcome='pending' AND transport_epoch<?) OR (transport_epoch=? AND outcome=?))
+    RETURNING outcome`).bind(outcome,epoch,scope,id,event,subscription,revision,generation,epoch,epoch,outcome).first();
+  return row !== null;
+}
