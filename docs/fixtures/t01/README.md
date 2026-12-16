@@ -45,6 +45,9 @@ An unauthenticated probe must never reach Core. This inventory alone gives
 no credit for authorized behavior. The three pinned errors run through real
 local Gateway and Core workers with temporary D1. Verify parameter replay,
 no duplicate allocation and preservation of the original value. The fixture
-checks that discovery fails without Transfer and the current candidate rejects
-the synthetic logged-model URI payload. The latter remains a compatibility gap.
+applies the transaction and lineage migrations (0004 and 0005). Discovery
+without Transfer must fail closed. A well-formed URI for an absent model
+must return 404. A conflicting model ID must return 400. Neither request
+may allocate a version. The [T02 SDK fixture](../t02/lineage.md) checks
+the successful path with a model it creates.
 No upstream webhook is registered. No transfer or sender is bound.
