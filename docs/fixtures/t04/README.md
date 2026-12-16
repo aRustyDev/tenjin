@@ -37,7 +37,21 @@ failure after storage completes, verifies the actual MLflow SDK attempts abort,
 and reconciles one available generation. The download presigner test inspects
 the requested attachment disposition offline. Neither test uses live R2.
 
-This is partial T04 evidence. External URI Registry admission, a purge claim
-that excludes new source pins, a browser download using the shared report, and
-hosted R2 and observability evidence remain open. The profiles test uses
+This is partial T04 evidence. Exact-generation purge deletion and recovery,
+a browser download using the shared report, and hosted R2 and observability
+evidence remain open. The profiles test uses
 synthetic local storage, and the SDK test uses the legacy local binding.
+
+The migration enables external Registry references for S3, Azure Blob and
+Hugging Face. Authorized registrations require a source run and retain allowed
+provider revisions. References with credentials or unrelated query parameters
+are rejected. The server returns the reference for client-side resolution and
+never fetches it. Run `node --test tests/t04/external-registry.test.mjs` for
+allowed and denied cases.
+
+A private `claimArtifactPurge` primitive atomically fences a generation only
+when it has no source pin or active reservation. Registration rejects a directory
+while one of its generations has a purge claim. The same test exercises both
+orders. There is deliberately no public purge endpoint or provider deletion in
+this slice. Exact-generation deletion, reconciliation of uncertain outcomes,
+and authorization for a maintenance operator remain open.

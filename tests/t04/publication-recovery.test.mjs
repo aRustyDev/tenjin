@@ -62,7 +62,7 @@ test('publication failure after completion survives abort and reconciles once', 
     assert.equal(sqlite.prepare('SELECT count(*) AS n FROM publications WHERE upload_id=?').get(upload.upload_id).n, 1);
     receipt = sqlite.prepare('SELECT * FROM artifact_uploads WHERE upload_id=?').get(upload.upload_id);
     assert.equal(receipt.state, 'available');
-    sqlite.exec("INSERT INTO registered_models VALUES ('fixture',1); INSERT INTO model_versions VALUES ('fixture',1,'run1','runs:/run1/model','model',1)");
+    sqlite.exec("INSERT INTO registered_models VALUES ('fixture',1); INSERT INTO model_versions(name,version,run_id,source,directory,created_at) VALUES ('fixture',1,'run1','runs:/run1/model','model',1)");
     assert.equal(sqlite.prepare('SELECT upload_id FROM model_version_files WHERE name=? AND version=1').get('fixture').upload_id, upload.upload_id);
     assert.throws(() => sqlite.prepare('DELETE FROM artifact_uploads WHERE upload_id=?').run(upload.upload_id), /FOREIGN KEY/);
     const downloaded = await (await call('GET', root + 'presigned/' + path + '/report.html')).json();
@@ -135,7 +135,7 @@ test('profiled model generation retains its binding across recovery and download
     assert.equal(sqlite.prepare('SELECT count(*) AS n FROM publications WHERE upload_id=?').get(upload.upload_id).n, 1);
     receipt = sqlite.prepare('SELECT * FROM artifact_uploads WHERE upload_id=?').get(upload.upload_id);
     assert.equal(receipt.state, 'available');
-    sqlite.exec("INSERT INTO registered_models VALUES ('fixture',1); INSERT INTO model_versions VALUES ('fixture',1,'run1','runs:/run1/model','model',1)");
+    sqlite.exec("INSERT INTO registered_models VALUES ('fixture',1); INSERT INTO model_versions(name,version,run_id,source,directory,created_at) VALUES ('fixture',1,'run1','runs:/run1/model','model',1)");
     assert.equal(sqlite.prepare('SELECT upload_id FROM model_version_files WHERE name=? AND version=1').get('fixture').upload_id, upload.upload_id);
     assert.throws(() => sqlite.prepare('DELETE FROM artifact_uploads WHERE upload_id=?').run(upload.upload_id), /FOREIGN KEY/);
     const downloaded = await (await call('GET', root + 'presigned/' + path + '/report.html')).json();

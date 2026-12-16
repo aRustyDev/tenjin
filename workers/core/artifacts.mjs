@@ -303,3 +303,25 @@ export async function reconcileUpload(env, identity, uploadId) {
     .bind(observed.size, uploadId, fence, Math.floor(Date.now() / 1000), identity.digest, Math.floor(Date.now() / 1000), identity.experiment, 'upload').run();
   return committed.meta.changes ? Response.json({ state: 'available' }) : unavailable();
 }
+
+// Private maintenance primitive. Claiming hides a generation before deletion.
+// The pin check and transition are one database write, so a concurrent version
+// snapshot and this claim cannot both win. A caller must separately establish
+// exact-object deletion and recovery before exposing a purge operation.
+export async function claimArtifactPurge(env, identity, uploadId) {
+  if (!identity || identity.role !== 'upload') return denied();
+  const now = Math.floor(Date.now() / 1000);
+  const actor = await env.DB.prepare(`SELECT c.id FROM credentials c JOIN permissions p ON p.credential_id=c.id
+    WHERE c.id=? AND c.digest=? AND c.revoked=0 AND c.expires_at>? AND p.experiment_id=? AND p.action='upload'`)
+    .bind(identity.id, identity.digest, now, identity.experiment).first();
+  if (!actor) return denied();
+  const claimed = await env.DB.prepare(`UPDATE artifact_uploads SET state='purge-claimed', claim_fence=claim_fence+1
+    WHERE upload_id=? AND experiment_id=? AND run_id=? AND state='available'
+      AND NOT EXISTS (SELECT 1 FROM model_version_files f WHERE f.upload_id=artifact_uploads.upload_id)
+      AND NOT EXISTS (SELECT 1 FROM artifact_uploads active
+        WHERE active.experiment_id=artifact_uploads.experiment_id AND active.run_id=artifact_uploads.run_id
+          AND active.path=artifact_uploads.path AND active.state IN ('reserved','uploading','completing','aborting'))
+      AND ${permission}`).bind(uploadId, identity.experiment, identity.run,
+        identity.digest, now, identity.experiment, 'upload').run();
+  return claimed.meta.changes ? Response.json({state:'purge-claimed'}) : error(409,'INVALID_STATE','Purge claim unavailable');
+}
