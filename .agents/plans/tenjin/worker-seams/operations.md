@@ -50,3 +50,8 @@ At pilot admission, the service owner records retention and access for diagnosti
 | C-10 · D1 restored behind R2, Queue, vault or Workflow | Preserve newer evidence, quarantine uncertain work, reapply revocations, and reopen each capability only when its evidence gate passes. |
 
 Record candidate revision, MLflow version, environment, fault point, expected and observed state, measured objective, owner and unresolved exceptions. These are future hosted checks.
+
+<!-- OBS-v1 -->
+## Worker observability acceptance
+
+For each applicable task, add the matching role check after working behavior and before refinement. Include independent evidence of success, fault, recovery, signal safety and cleanup. A failed observation holds the affected path. See [Tenjin OBS-v1](../observability.md#task-observe).

@@ -18,3 +18,8 @@ Turn the PoC path into testable contracts between Workers. Start at P04 with its
 ## Integration handoff and temporary resources
 
 T08 gathers T01–T06 evidence, including the injected timeout after commit and observed durable states. Include T07 only when the Assistant branch is developed. Record the isolated environment, named owner, test receiver and Queue, identities, Workflow fixtures and any provider stub. Hand reusable recipes and unresolved differences to M01. Confirm test identities, destinations and stubs cannot serve pilot traffic, then retire them after evidence and recovery needs are accounted for. [Handoff register](../../ROADMAP.md#development-handoffs-and-temporary-work)
+
+<!-- OBS-v1 -->
+## Worker observability acceptance
+
+Keep optional application telemetry off by default. Operational health remains mandatory. Distinguish MLflow experiment metrics from service metrics. P04 reviews scoped receipts. At T02 compare atomic metadata, FTS and outbox commits on retry. T08 joins the selected Prototype paths. Keep T05 and M05 separately gated for the chosen transport, with isolated receivers and no implicit webhook enablement. Preserve T08 → M01 and M07 admission dependencies. See [Tenjin OBS-v1](../../observability.md#task-observe).

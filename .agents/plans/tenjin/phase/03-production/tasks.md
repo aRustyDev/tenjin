@@ -18,3 +18,8 @@ Keep one record per Worker and dimension. Use the [SSR UI](plan.md#ssr-ui), [Gat
 - **O03 rollback.** Record the outgoing and candidate versions, in-flight IDs and rollback trigger. Compare client observations and durable state during rollout and after reversal. Correlate the lineage labels, report generation or original upload ID with the corresponding Worker receipts.
 
 A disabled Assistant requires its zero-dispatch probe, including after rollback. Mark provider, quota and enabled-state recovery checks inapplicable with the deployment mode recorded. For an enabled Assistant, retain both C-09 branches and results from all four qualification dimensions. A failed invariant, missed objective or missing applicable result leaves the gate open. Numeric targets and hosted results await operator approval and execution. [Operating gates](../../worker-seams/operations.md#release-and-recovery-gates) · [Recovery sequence](../../worker-seams/recovery.md#restore-and-reopen--c-10)
+
+<!-- OBS-v1 -->
+## Worker observability acceptance
+
+For Production, verify service objectives, continuous monitoring, incident recovery, rollback and retention on the selected build. Apply this to each selected role before sign-off. See [Tenjin OBS-v1](../../observability.md#task-observe).

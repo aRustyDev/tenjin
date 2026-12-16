@@ -47,3 +47,8 @@ Each local task link opens its acceptance row. Each milestone requires the phase
 ## Open decisions and evidence
 
 No stage is complete until its named candidate, actual bindings, fault point, expected and observed client and durable state, evidence location and unresolved exceptions are recorded. Scope, owners, workload targets, RPO/RTO, alert recipients and dates require future assignment. Retain the current Worker grouping unless a further seam satisfies its documented decision criteria. [Further seams](../worker-seams/further-seams.md) · [Handoff register](../ROADMAP.md#development-handoffs-and-temporary-work)
+
+<!-- OBS-v1 -->
+## Worker observability acceptance
+
+Require the Observed checkpoint for each working slice before refinement and at each stage exit. Schedule isolated hosted observation at first deployment and by Prototype exit for serving Workers. Keep pilot and release gates separate. See [Tenjin OBS-v1](../observability.md#task-observe).
