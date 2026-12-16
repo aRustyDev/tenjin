@@ -1,0 +1,15 @@
+# T02 D1 binding witness
+
+This witness exercises Gateway and Core through a disposable local D1 or an explicitly selected remote D1 binding. It requires the `credentials.mjs` lifecycle from the companion fixture credential branch. It has no R2, Queue, sender, or webhook receiver. It refuses a remote target if delivery or R2 is enabled, verifies the account-scoped database identity, and refuses an unavailable remote proxy. Both the identity query and proxy use the same Cloudflare credential. The remote database must already have the full migration manifest applied to an otherwise empty dedicated fixture.
+
+For local use, install the project's compatible Miniflare and MLflow 3.18.0, then run:
+
+```sh
+MINIFLARE_MODULE=/path/to/miniflare/dist/src/index.js PYTHON=/path/to/python node scripts/t02-d1/witness.mjs
+```
+
+Remote mode requires `TENJIN_D1_MODE=remote`, a target JSON path in `TENJIN_D1_TARGET`, the generated core config path in `TENJIN_D1_CONFIG`, a Cloudflare API token in `CLOUDFLARE_API_TOKEN`, and a new absolute journal path outside the checkout in `TENJIN_D1_JOURNAL`. Use `WRANGLER_MODULE` if Wrangler is not resolvable from this checkout. The private journal records the credential recovery handle before installation and its verified revocation after completion. It never contains the bearer token. Retain the journal on failure and reconcile the identity and its grants before destroying the dedicated database. Dispose the database and verify absence separately. Remote bindings may incur usage and can write real data.
+
+The witness checks local or remote Gateway-to-Core behavior, scoped model access, concurrent numeric versions, one committed SDK response loss with one counted attempt, transactional alias rollback, immutable parameters, metric retry deduplication, stock SDK dataset/run/logged-model lineage and a Registry models URI. It checks credential revocation before reporting cleanup. The rollback case compares alias source, FTS, audit and event counts. The SDK reads the pinned T01 dataset, run, logged-model and Registry source relationships. The local run is not hosted D1 evidence. The remote session adapter has only been tested using a stub, so remote qualification remains open until a bounded live run validates it.
+
+If a fault trigger or counter creation times out, its commit status is ambiguous. Inspect the dedicated database for `t02_witness_fail` and `t02_fault_attempts`. A surviving object leaves fault-fixture cleanup unresolved. Dispose of the dedicated database and verify its absence before closing teardown. A credential-revoked journal entry confirms only credential revocation.
