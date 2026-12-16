@@ -1,0 +1,113 @@
+// Local Gateway admission across the contract, plus real Core error comparisons.
+// Only synthetic requests to Miniflare are allowed. No artifact or delivery binding.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import gateway from '../../workers/gateway/index.mjs';
+
+const read = path => readFileSync(new URL('../../' + path, import.meta.url), 'utf8');
+const rows = JSON.parse(execFileSync(process.env.PYTHON || 'python3',
+  ['-B', 'scripts/t01/matrix.py'], {encoding:'utf8'}));
+const snapshot = JSON.parse(read('docs/fixtures/t01/lineage-relations.json'));
+const routeKey = row => row.method + ' ' + row.path;
+const ledger = new Map(rows.map(row => [routeKey(row), row]));
+assert.equal(ledger.size, 66);
+assert.equal(rows.length, ledger.size);
+const evidence = [];
+for (const { method, path, retry } of rows) {
+  const key = method + ' ' + path;
+  const url = 'http://localhost' + path.replace(/\{[^}]+\}/g, 'fixture');
+  let forwarded = false;
+  const response = await gateway.fetch(new Request(url, {method}), {
+    CORE: {fetch() { forwarded = true; throw new Error('unexpected downstream call'); }},
+  });
+  assert.equal(forwarded, false, key);
+  const {error_code} = await response.json();
+  assert.ok((response.status === 401 && error_code === 'UNAUTHENTICATED') ||
+    (response.status === 404 && error_code === 'ENDPOINT_NOT_FOUND'), key);
+  const upstream = snapshot.cases.filter(row => routeKey(row) === key);
+  for (const row of upstream) assert.equal(row.retry, retry, key);
+  evidence.push({method, path, retry, admission:response.status === 401 ? 'guarded' : 'unsupported',
+    upstreamCases:upstream.length, comparedErrors:[]});
+}
+assert.equal(evidence.reduce((sum,row)=>sum+row.upstreamCases,0), snapshot.cases.length);
+const { Miniflare } = await import(process.env.MINIFLARE_MODULE
+  ? pathToFileURL(process.env.MINIFLARE_MODULE).href : 'miniflare');
+function worker(name, paths, env) {
+  return {config:{name, compatibilityDate:'2026-12-06',
+    manifest:{mainModule:paths[0], modules:Object.fromEntries(paths.map(path =>
+      [path,{type:'esm',contents:read(path)}]))}, env}};
+}
+const mf = new Miniflare({host:'127.0.0.1', workers:[
+  worker('gateway',['workers/gateway/index.mjs'],{CORE:{type:'worker',worker:'core'}}),
+  worker('core',['workers/core/index.mjs','workers/core/tracking.mjs','workers/core/registry.mjs',
+    'workers/core/artifacts.mjs','workers/artifacts/grant.mjs'],{DB:{type:'d1',id:'t01'}}),
+]});
+try {
+  const db = await mf.getD1Database('DB','core');
+  for (const path of ['schema','tracking','artifacts','registry','migrations/0004_local_transactions']) {
+    const sql = read('workers/core/' + path + '.sql').replace(/^--.*$/gm,'');
+    for (const stmt of sql.match(/\s*CREATE TRIGGER[\s\S]*?\nEND;|[^;]+;/g) || []) {
+      if (stmt.trim()) await db.prepare(stmt).run();
+    }
+  }
+  const token = crypto.randomUUID();
+  const digest = Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token))).toString('hex');
+  await db.prepare("INSERT INTO credentials VALUES ('fixture',?,0,unixepoch()+300)").bind(digest).run();
+  await db.prepare("INSERT INTO experiment_creators VALUES ('fixture')").run();
+  const api = await mf.getWorker('gateway');
+  async function call(route, data, expected = 200) {
+    const method = data ? 'POST' : 'GET';
+    const path = '/api/2.0/mlflow/' + route;
+    const response = await api.fetch(new Request('http://localhost'+path, { method,
+      headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify(data) }));
+    const body = await response.json();
+    assert.equal(response.status, expected, route);
+    if (expected !== 200) {
+      const key = method+' '+path.split('?')[0];
+      const oracle = snapshot.cases.find(row=>routeKey(row)===key && row.status===expected);
+      assert.ok(oracle?.error, key);
+      assert.equal(body.error_code,oracle.error,key);
+      evidence.find(row=>routeKey(row)===key).comparedErrors.push(oracle.error);
+    }
+    return body;
+  }
+  const discovery = await api.fetch(new Request('http://localhost/api/3.0/mlflow/server-info',
+    {headers:{authorization:'Bearer '+token}}));
+  // This fixture intentionally omits Transfer and signing material.
+  assert.equal(discovery.status,503);
+  evidence[0].withoutTransfer = discovery.status;
+  const {experiment_id} = await call('experiments/create',{name:'synthetic'});
+  await call('experiments/create',{name:'synthetic'},400);
+  const {run:{info:{run_id}}} = await call('runs/create',{experiment_id});
+  await call('runs/get?run_id=missing',undefined,404);
+  const param = {run_id,key:'fixture',value:'first'};
+  await call('runs/log-parameter',param);
+  await call('runs/log-parameter',param);
+  await call('runs/log-parameter',{...param,value:'changed'},400);
+  const {run} = await call('runs/get?run_id='+run_id);
+  assert.equal(run.info.experiment_id,experiment_id);
+  assert.deepEqual(run.data.params,[{key:'fixture',value:'first'}]);
+  for (const table of ['experiments','runs','run_params']) {
+    assert.equal((await db.prepare('SELECT count(*) AS n FROM '+table).first()).n,1);
+  }
+  assert.equal(evidence.flatMap(row=>row.comparedErrors).length,3);
+  // Check the documented compatibility gap explicitly, so a failure never
+  // masquerades as successful model linkage. The stock upstream accepts the URI.
+  await db.prepare("INSERT INTO model_permissions VALUES ('fixture','model','write')").run();
+  await call('registered-models/create',{name:'model'});
+  const createPath = '/api/2.0/mlflow/model-versions/create';
+  const model = await api.fetch(new Request('http://localhost'+createPath, {
+    method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},
+    body:JSON.stringify({name:'model',run_id,source:'models:/m-fixture',model_id:'m-fixture'}),
+  }));
+  assert.equal(model.status,400);
+  assert.equal((await model.json()).error_code,'INVALID_PARAMETER_VALUE');
+  assert.equal((await db.prepare('SELECT count(*) AS n FROM model_versions').first()).n,0);
+  evidence.find(row=>row.path===createPath).modelUri = 'rejected-before-version-allocation';
+  assert.ok(JSON.parse(read('docs/fixtures/t01/lineage.json')).registry_version.model_link_passed);
+  console.log(JSON.stringify(evidence,null,2));
+} finally {
+  await mf.dispose();
+}

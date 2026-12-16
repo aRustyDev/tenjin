@@ -35,3 +35,16 @@ not complete the T01 endpoint matrix. Candidate comparisons and route-specific
 error cases remain open through T08. Draft PR #19 captures a supplemental
 artifact-source and route snapshot independently. Hosted webhooks are not
 configured or exercised.
+
+## Local Gateway comparison
+
+With the P01 interpreter in `PYTHON` and the Miniflare entry point in
+`MINIFLARE_MODULE`, run `node tests/t01/gateway-matrix.mjs` from the repository
+root. The JSON separates authentication challenges from unsupported routes.
+An unauthenticated probe must never reach Core. This inventory alone gives
+no credit for authorized behavior. The three pinned errors run through real
+local Gateway and Core workers with temporary D1. Verify parameter replay,
+no duplicate allocation and preservation of the original value. The fixture
+checks that discovery fails without Transfer and the current candidate rejects
+the synthetic logged-model URI payload. The latter remains a compatibility gap.
+No upstream webhook is registered. No transfer or sender is bound.
