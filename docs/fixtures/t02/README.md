@@ -13,3 +13,10 @@ The test runs Gateway and Core in workerd against disposable local D1. It seeds 
 This is preparation, not full T02 acceptance. It does not exercise hosted D1 or hosted webhooks. Full lineage routes, scoped search and the T01 comparison remain open. Track the four normalized fixture labels `dataset`, `run`, `logged-model` and `registry-version`. Compare the Registry source through both raw and SDK reads with `models:/<logged-model-id>` allocated in the tested environment. Independently compare dataset input, run output and source run. The reverse Registry tag is supplemental. The pinned upstream omits the literal model ID field.
 
 No Queue, delivery worker, R2, hosted webhook, or external credential is used. Recreate the local D1 fixture to remove its synthetic rows. Retire this fixture and its pending delivery data when the qualified T02 harness supersedes it.
+
+The migration test starts with an existing catalog, validates FTS backfill
+without new events and exercises a fixture-only scoped tag query across two
+experiments. Removing a grant immediately hides the other experiment. The
+Gateway denies a neighbor write. Alias reads separately lose source and
+model access, then recover with no audit, event or delivery changes. The
+scoped SQL probe does not qualify the public search or paging interfaces.
