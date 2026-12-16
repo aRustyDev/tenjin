@@ -52,12 +52,21 @@ are rejected. The server returns the reference for client-side resolution and
 never fetches it. Run `node --test tests/t04/external-registry.test.mjs` for
 allowed and denied cases.
 
-A private `claimArtifactPurge` primitive atomically fences a generation only
-when it has no source pin or active reservation. Registration rejects a directory
-while one of its generations has a purge claim. The same test exercises both
-orders. There is deliberately no public purge endpoint or provider deletion in
-this slice. Exact-generation deletion, reconciliation of uncertain outcomes,
-and authorization for a maintenance operator remain open.
+A private `claimArtifactPurge` primitive requires an explicit `purge` permission
+and atomically fences a generation only when it has no source pin or active
+reservation. Registration rejects a directory while one of its generations has
+a purge claim. The `reconcileArtifactPurge` primitive rechecks the permission,
+fences the attempt and accepts only a conditional-delete result. A lost reply
+retains the claim for retry. Run `node --test tests/t04/purge-recovery.test.mjs`
+to exercise deletion, lost-reply recovery, mismatched generation and revocation
+using local byte storage.
+
+The live R2 adapter intentionally does not implement conditional purge. R2's
+published conditional write support does not list conditional DeleteObject, so
+an inspect followed by an unconditional delete cannot exclude replacement of the
+key between operations. No public purge endpoint is exposed. A safe provider
+adapter or proven writer-fence arrangement, and its hosted qualification, remain
+open.
 
 The pinned SDK has no built-in `hf://`, `az://`, or `abfs://` artifact
 repository. These references are caller-resolved and carry no stock SDK

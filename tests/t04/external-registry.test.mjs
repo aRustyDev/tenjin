@@ -52,12 +52,12 @@ test('pin and purge claims exclude each other in both orders', async () => {
   for (const file of ['schema.sql','tracking.sql','artifacts.sql','registry.sql','migrations/0004_local_transactions.sql','migrations/0005_lineage.sql','migrations/0006_storage_profiles.sql'])
     sql.exec(readFileSync(new URL('../../workers/core/' + file, import.meta.url),'utf8'));
   sql.prepare('INSERT INTO credentials VALUES (?, ?, 0, ?)').run('alice','digest',Math.floor(Date.now()/1000)+300);
-  sql.exec("INSERT INTO experiments VALUES ('e','experiment'); INSERT INTO runs VALUES ('r','e','alice',0,'fixture'); INSERT INTO permissions VALUES ('alice','e','upload'); INSERT INTO registered_models(name,created_at,actor_id) VALUES ('m',0,'alice'); INSERT INTO artifact_uploads(upload_id,experiment_id,run_id,path,object_key,num_parts,state) VALUES ('pin','e','r','model/a','key1',1,'available'),('purge','e','r','other/a','key2',1,'available'),('other','e','r','other/b','key3',1,'available')");
+  sql.exec("INSERT INTO experiments VALUES ('e','experiment'); INSERT INTO runs VALUES ('r','e','alice',0,'fixture'); INSERT INTO permissions VALUES ('alice','e','purge'); INSERT INTO registered_models(name,created_at,actor_id) VALUES ('m',0,'alice'); INSERT INTO artifact_uploads(upload_id,experiment_id,run_id,path,object_key,num_parts,state) VALUES ('pin','e','r','model/a','key1',1,'available'),('purge','e','r','other/a','key2',1,'available'),('other','e','r','other/b','key3',1,'available')");
   const db = {prepare(query) { return {bind(...args) { const statement = sql.prepare(query); return {
     async first() { return statement.get(...args) ?? null; },
     async run() { return {meta:{changes:Number(statement.run(...args).changes)}}; },
   }; }}; }};
-  const identity = {id:'alice',digest:'digest',role:'upload',experiment:'e',run:'r'};
+  const identity = {id:'alice',digest:'digest',role:'purge',experiment:'e',run:'r'};
   try {
     sql.exec("INSERT INTO model_versions(name,version,run_id,source,directory,created_at,actor_id) VALUES ('m',1,'r','runs:/r/model','model',0,'alice')");
     assert.equal((await claimArtifactPurge({DB:db},identity,'pin')).status,409);

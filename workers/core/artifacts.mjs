@@ -309,10 +309,10 @@ export async function reconcileUpload(env, identity, uploadId) {
 // snapshot and this claim cannot both win. A caller must separately establish
 // exact-object deletion and recovery before exposing a purge operation.
 export async function claimArtifactPurge(env, identity, uploadId) {
-  if (!identity || identity.role !== 'upload') return denied();
+  if (!identity || identity.role !== 'purge') return denied();
   const now = Math.floor(Date.now() / 1000);
   const actor = await env.DB.prepare(`SELECT c.id FROM credentials c JOIN permissions p ON p.credential_id=c.id
-    WHERE c.id=? AND c.digest=? AND c.revoked=0 AND c.expires_at>? AND p.experiment_id=? AND p.action='upload'`)
+    WHERE c.id=? AND c.digest=? AND c.revoked=0 AND c.expires_at>? AND p.experiment_id=? AND p.action='purge'`)
     .bind(identity.id, identity.digest, now, identity.experiment).first();
   if (!actor) return denied();
   const claimed = await env.DB.prepare(`UPDATE artifact_uploads SET state='purge-claimed', claim_fence=claim_fence+1
@@ -322,6 +322,43 @@ export async function claimArtifactPurge(env, identity, uploadId) {
         WHERE active.experiment_id=artifact_uploads.experiment_id AND active.run_id=artifact_uploads.run_id
           AND active.path=artifact_uploads.path AND active.state IN ('reserved','uploading','completing','aborting'))
       AND ${permission}`).bind(uploadId, identity.experiment, identity.run,
-        identity.digest, now, identity.experiment, 'upload').run();
+        identity.digest, now, identity.experiment, 'purge').run();
   return claimed.meta.changes ? Response.json({state:'purge-claimed'}) : error(409,'INVALID_STATE','Purge claim unavailable');
+}
+
+// Reconcile only through a provider that atomically compares the generation's
+// write identity before deletion. An unavailable or ambiguous result retains
+// the claim. A later attempt can prove the same key absent or delete it once.
+export async function reconcileArtifactPurge(env, identity, uploadId) {
+  if (!identity || identity.role !== 'purge') return denied();
+  const now = Math.floor(Date.now() / 1000);
+  const actor = await env.DB.prepare(`SELECT c.id FROM credentials c JOIN permissions p ON p.credential_id=c.id
+    WHERE c.id=? AND c.digest=? AND c.revoked=0 AND c.expires_at>? AND p.experiment_id=? AND p.action='purge'`)
+    .bind(identity.id, identity.digest, now, identity.experiment).first();
+  if (!actor) return denied();
+  const row = await env.DB.prepare(`SELECT * FROM artifact_uploads WHERE upload_id=? AND experiment_id=? AND run_id=?`)
+    .bind(uploadId, identity.experiment, identity.run).first();
+  if (!row) return error(404, 'RESOURCE_DOES_NOT_EXIST', 'Generation not found');
+  if (row.state === 'purged') return Response.json({state:'purged'});
+  if (row.state !== 'purge-claimed') return error(409, 'INVALID_STATE', 'Generation has no purge claim');
+  const won = await env.DB.prepare(`UPDATE artifact_uploads SET claim_fence=claim_fence+1, claim_expires_at=?
+    WHERE upload_id=? AND experiment_id=? AND run_id=? AND state='purge-claimed' AND claim_fence=?
+      AND (claim_expires_at IS NULL OR claim_expires_at<=?) AND ${permission}`)
+    .bind(now+30, uploadId, identity.experiment, identity.run, row.claim_fence, now,
+      identity.digest, now, identity.experiment, 'purge').run();
+  if (!won.meta.changes) return error(409, 'INVALID_STATE', 'Purge claim unavailable');
+  const fence = row.claim_fence + 1;
+  const response = await invoke(env, identity, 'conditional-purge', `${row.experiment_id}/${row.run_id}/${row.path}`,
+    { uploadId, key:row.object_key, protocol:'conditional-delete-v1', ...profileFor(row) });
+  if (!response.ok) return unavailable();
+  let outcome;
+  try { outcome = await response.json(); } catch { return unavailable(); }
+  if (!outcome || !['deleted','absent'].includes(outcome.state)) return unavailable();
+  const settled = Math.floor(Date.now()/1000);
+  const updated = await env.DB.prepare(`UPDATE artifact_uploads SET state='purged', claim_expires_at=NULL
+    WHERE upload_id=? AND experiment_id=? AND run_id=? AND state='purge-claimed' AND claim_fence=?
+      AND claim_expires_at>? AND ${permission}`)
+    .bind(uploadId, identity.experiment, identity.run, fence, settled,
+      identity.digest, settled, identity.experiment, 'purge').run();
+  return updated.meta.changes ? Response.json({state:'purged'}) : unavailable();
 }

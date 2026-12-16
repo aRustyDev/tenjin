@@ -84,6 +84,16 @@ export async function startStorage() {
       const item = metadata.get(operation.key);
       return Response.json(item ? { state: 'complete', ...item } : { state: 'unknown' });
     }
+    if (action === 'conditional-purge') {
+      if (operation.protocol !== 'conditional-delete-v1') return new Response(null, { status: 400 });
+      const item = metadata.get(operation.key);
+      const id = operation.key.split('/').at(-1);
+      if (!item && !objects.has(id)) return Response.json({state:'absent'});
+      if (!item || !objects.has(id) || item.writeId !== operation.uploadId) return Response.json({state:'mismatch'});
+      objects.delete(id);
+      metadata.delete(operation.key);
+      return Response.json({state:'deleted'});
+    }
     if (action === 'download') {
       const id = operation.key.split('/').at(-1);
       if (!objects.has(id)) return new Response(null, { status: 404 });
@@ -92,5 +102,5 @@ export async function startStorage() {
     }
     return new Response(null, { status: 404 });
   } };
-  return { binding, uploads, objects, advance: milliseconds => { clockOffset += milliseconds; }, close: () => new Promise(resolve => server.close(resolve)) };
+  return { binding, uploads, objects, replaceWriteId: (key, writeId) => { const item = metadata.get(key); if (item) item.writeId = writeId; }, advance: milliseconds => { clockOffset += milliseconds; }, close: () => new Promise(resolve => server.close(resolve)) };
 }
