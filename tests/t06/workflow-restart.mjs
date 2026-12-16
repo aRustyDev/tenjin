@@ -66,6 +66,18 @@ try {
     const reader=privateExportReader(await mf.getWorker('core'),bearer);
     const clock=()=>Math.floor(Date.now()/1000);
     const stale={owner:original.claimOwner,fence:original.fence};
+    // The lost acknowledgement leaves the second object without a receipt.
+    // An intent-aware ledger must recover the original bytes across takeover.
+    assert.equal(await state.getChunk(job.id,1),null);
+    const hasIntents=typeof state.getIntent==='function';
+    const intent=hasIntents ? await state.getIntent(job.id,1) : null;
+    if (hasIntents) {
+      assert.equal(typeof intent,'string');
+      const page=JSON.parse(intent);
+      assert.equal(page.jobId,job.id);
+      assert.equal(page.ordinal,1);
+      assert.equal(page.fence,stale.fence);
+    }
     assert.equal(await state.claim(job.id,'replacement',clock(),300),null);
     await assert.rejects(streamExport(job.id,bearer,{state,reader,objects}),/export unavailable/);
     // Only the disposable ledger advances to lease expiry.
@@ -79,7 +91,17 @@ try {
     assert.equal((await runExport(job.id,{state,reader,objects,claim,clock})).status,'ready');
     assert.deepEqual(await state.getChunk(job.id,0),first);
     const second=await state.getChunk(job.id,1);
-    assert.equal(second.fence,claim.fence);
+    // Page provenance and authority to publish the manifest are distinct.
+    assert.equal(second.fence,hasIntents ? stale.fence : claim.fence);
+    assert.equal(second.key,`${job.id}/attempts/${second.fence}/chunks/1`);
+    if (hasIntents) {
+      assert.equal(second.digest,createHash('sha256').update(intent).digest('hex'));
+      assert.equal(await state.getIntent(job.id,1),null);
+    }
+    const ready=await state.get(job.id);
+    assert.equal(ready.status,'ready');
+    assert.equal(ready.fence,claim.fence);
+    assert.equal(ready.manifest.key,`${job.id}/attempts/${claim.fence}/manifest`);
     assert.equal(second.count,1);
     assert.deepEqual(await new Response(await streamExport(job.id,bearer,{state,reader,objects})).json(),
       Array.from({length:101},(_,i)=>({id:`allowed-${i+1}`})));
