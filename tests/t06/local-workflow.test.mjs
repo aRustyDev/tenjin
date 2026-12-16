@@ -79,3 +79,34 @@ test('duplicate admission resolves the original job and conflicting reuse is den
   assert.throws(() => state.admit({...input, fields:['other']}), /conflict/);
   assert.notEqual(state.admit({...input, principal:'other'}).id, first.id);
 });
+
+test('an orphaned chunk stays private and resumes only from matching page bytes', async () => {
+  for (const changed of [false, true]) {
+    const f = fixture();
+    const put = f.objects.put;
+    f.objects.put = async (key, bytes) => {
+      if (key === 'job-1/chunks/0.meta') throw Error('metadata write interrupted');
+      await put(key, bytes);
+    };
+    await assert.rejects(runExport('job-1', f), /metadata write interrupted/);
+    assert.deepEqual([...f.records.keys()], ['job-1/chunks/0']);
+    const original = f.records.get('job-1/chunks/0').slice();
+    assert.equal(f.readyCount(), 0);
+    await assert.rejects(downloadExport('job-1', 'owner', f), /unavailable/);
+    f.objects.put = put;
+    if (changed) {
+      f.changeFirstPage();
+      await assert.rejects(runExport('job-1', f), /immutable object mismatch/);
+      assert.equal(f.readyCount(), 0);
+      assert.deepEqual([...f.records.keys()], ['job-1/chunks/0']);
+      await assert.rejects(downloadExport('job-1', 'owner', f), /unavailable/);
+    } else {
+      assert.equal((await runExport('job-1', f)).status, 'ready');
+      assert.equal(f.readyCount(), 1);
+      const parts = await downloadExport('job-1', 'owner', f);
+      assert.equal(parts.length, 2);
+      assert.deepEqual(parts[0], original);
+    }
+    assert.deepEqual(f.records.get('job-1/chunks/0'), original);
+  }
+});
