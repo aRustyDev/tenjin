@@ -51,6 +51,7 @@ class LocalTransport:
         self.deliveries = {}
         self.replays = {}
         self.audit = []
+        self.unsupported = {}
 
     def update_policy(self, subscriber, revision, *, authorized, key_ref=...):
         if not authorized:
@@ -71,12 +72,29 @@ class LocalTransport:
             ON d.event_id=e.id WHERE d.state='pending' ORDER BY e.id,d.subscription_id''').fetchall()
         deliveries = []
         for event_id, event_type, payload, subscriber, revision in rows:
+            identity = (event_id, subscriber, revision, 0)
             if event_type != 'registered_model.created':
-                raise ValueError('unsupported fixture event')
-            data = json.loads(payload)
+                self.unsupported[identity] = 'unsupported event type'
+                continue
+            try:
+                data = json.loads(payload)
+                if not isinstance(data.get('name'), str):
+                    raise ValueError('missing name')
+            except (ValueError, TypeError, AttributeError):
+                self.unsupported[identity] = 'invalid event payload'
+                continue
             event = {'entity': 'registered_model', 'action': 'created', 'timestamp': event_time,
                      'data': {'name': data['name'], 'tags': {}, 'description': ''}}
-            deliveries.append(self.admit(event_id, subscriber, revision, event, timestamp))
+            identifier = str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(identity)))
+            old = self.deliveries.get(identifier)
+            if old is not None:
+                event['timestamp'] = old['event']['timestamp']
+                if event != old['event']:
+                    self.unsupported[identity] = 'changed event payload'
+                    continue
+            self.unsupported.pop(identity, None)
+            deliveries.append(self.admit(event_id, subscriber, revision, event,
+                                          old['timestamp'] if old else timestamp))
         return deliveries
 
     def admit(self, event_id, subscriber, revision, event, timestamp, generation=0):

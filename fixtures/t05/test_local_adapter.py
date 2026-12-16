@@ -96,6 +96,8 @@ class LocalAdapterTests(unittest.TestCase):
             ids = t.admit_pending(db, 123, EVENT['timestamp'])
             self.assertEqual(len(ids), 2)
             self.assertEqual(t.admit_pending(db, 123, EVENT['timestamp']), ids)
+            self.assertEqual(t.admit_pending(db, 456, '2026-12-16T00:00:00+00:00'), ids)
+            self.assertTrue(all(t.deliveries[i]['timestamp'] == 123 for i in ids))
             self.assertEqual(db.execute("SELECT count(*) FROM webhook_deliveries WHERE state='pending'").fetchone()[0], 2)
             for identifier in ids:
                 self.assertEqual(t.attempt(identifier), 200)
@@ -106,6 +108,27 @@ class LocalAdapterTests(unittest.TestCase):
             self.assertEqual(policies['signed']['key_ref'], 'k')
             t.update_policy('signed', 3, authorized=True, key_ref=None)
             self.assertIsNone(policies['signed']['key_ref'])
+
+    def test_mixed_outbox_keeps_unsupported_separate_and_delivers_supported(self):
+        root = Path(__file__).resolve().parents[2]
+        manifest = json.loads((root / 'scripts/t02-d1/manifest.json').read_text())
+        with sqlite3.connect(':memory:') as db, receiver_pair() as (first, _):
+            for name in manifest['fresh']:
+                db.executescript((root / name).read_text())
+            db.executemany('INSERT INTO webhook_subscriptions VALUES (?,?,?,1)',
+                           [('supported', 1, 'registered_model.created'), ('other', 1, 'model_version.created')])
+            db.execute("INSERT INTO registry_events VALUES ('a-other','model_version.created','{}')")
+            db.execute("INSERT INTO registered_models(name,created_at,actor_id) VALUES ('model',1,'fixture')")
+            db.commit()
+            t = LocalTransport({'supported': policy(first.url)}, {})
+            ids = t.admit_pending(db, 123, EVENT['timestamp'])
+            self.assertEqual(len(ids), 1)
+            self.assertEqual(t.unsupported[('a-other', 'other', 1, 0)], 'unsupported event type')
+            self.assertEqual(t.attempt(ids[0]), 200)
+            self.assertEqual(len(first.effects), 1)
+            self.assertEqual(t.admit_pending(db, 999, '2026-12-17T00:00:00+00:00'), ids)
+            self.assertEqual(len(t.unsupported), 1)
+            self.assertEqual(db.execute("SELECT count(*) FROM webhook_deliveries WHERE state='pending'").fetchone()[0], 2)
 
     def test_missing_key_changed_revision_and_denied_sync(self):
         with receiver_pair() as (first, _):
