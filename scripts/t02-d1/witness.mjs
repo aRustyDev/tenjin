@@ -10,7 +10,9 @@ const root=fileURLToPath(new URL('../..',import.meta.url)).replace(/\/$/,'');
 const credentials=await import('./credentials.mjs');
 const mode=process.env.TENJIN_D1_MODE || 'local';
 const target=mode==='remote' ? JSON.parse(readFileSync(process.env.TENJIN_D1_TARGET)) : undefined;
-const fixture=credentials.prepareFixture();
+// Remote round trips can exceed the five-minute local default. Revocation and
+// grant removal still run immediately on exit, and recovery uses the journal.
+const fixture=credentials.prepareFixture(mode==='remote' ? {lifetimeSeconds:900} : {});
 let installed=false, trigger=false, faultTable=false, runId;
 let journal;
 if (mode==='remote') {
