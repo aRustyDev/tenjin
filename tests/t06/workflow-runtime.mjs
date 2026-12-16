@@ -28,6 +28,9 @@ try {
   await db.batch(schema.match(/\s*(?:CREATE TRIGGER\b[\s\S]*?\bEND|[^;]+);/g).map(s=>db.prepare(s)));
   await db.prepare('CREATE TABLE fixture_faults (job_id TEXT PRIMARY KEY)').run();
   await db.prepare('CREATE TABLE fixture_revocations (job_id TEXT PRIMARY KEY)').run();
+  await db.prepare('CREATE TABLE fixture_final_faults (job_id TEXT NOT NULL,phase TEXT NOT NULL,PRIMARY KEY(job_id,phase))').run();
+  await db.prepare('CREATE TABLE fixture_ready (job_id TEXT NOT NULL)').run();
+  await db.prepare("CREATE TRIGGER fixture_ready_count AFTER UPDATE OF status ON export_jobs WHEN OLD.status<>'ready' AND NEW.status='ready' BEGIN INSERT INTO fixture_ready VALUES (NEW.id); END;").run();
   const digest=createHash('sha256').update(token).digest('hex');
   await db.prepare('INSERT INTO credentials VALUES (?,?,0,?)').bind('owner',digest,Math.floor(Date.now()/1000)+300).run();
   await db.prepare("INSERT INTO permissions VALUES ('owner','one','read'),('owner','one','export')").run();
@@ -52,6 +55,8 @@ try {
   assert.equal((await ledger.get(job.id)).status,'ready');
   assert.deepEqual(status.output,{jobId:job.id,status:'ready'});
   assert.ok(await db.prepare('SELECT job_id FROM fixture_faults WHERE job_id=?').bind(job.id).first());
+  assert.equal((await db.prepare('SELECT count(*) AS n FROM fixture_final_faults WHERE job_id=?').bind(job.id).first()).n,2);
+  assert.equal((await db.prepare('SELECT count(*) AS n FROM fixture_ready WHERE job_id=?').bind(job.id).first()).n,1);
   const objects=r2Objects(await mf.getR2Bucket('EXPORTS','t06-workflow'));
   const reader=privateExportReader(core,`Bearer ${token}`);
   assert.deepEqual(await new Response(await streamExport(job.id,`Bearer ${token}`,{state:ledger,reader,objects})).json(),Array.from({length:101},(_,i)=>({id:`allowed-${i+1}`})));

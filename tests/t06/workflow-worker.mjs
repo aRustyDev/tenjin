@@ -16,7 +16,11 @@ export class ExportFixture extends WorkflowEntrypoint {
       const acquired=existing?.claimOwner===owner && existing.claimExpires>clock() ? existing : await ledger.claim(id,owner,clock(),300);
       if (!acquired) throw Error('claim unavailable');
       const reader=privateExportReader(this.env.CORE,this.env.FIXTURE_BEARER);
-      const result=await runExport(id,{state:ledger,reader,objects:r2Objects(this.env.EXPORTS),claim:{owner,fence:acquired.fence},clock},{pageStep:(ordinal,fn)=>step.do(`export-page-${ordinal}`,{retries:{limit:2,delay:'1 second',backoff:'constant'}},fn),afterChunkPut:async (ordinal) => {
+      const injectFinal=async phase=>{
+        const write=await this.env.DB.prepare('INSERT OR IGNORE INTO fixture_final_faults (job_id,phase) VALUES (?,?)').bind(id,phase).run();
+        if (write.meta.changes===1) throw Error(`injected finalization failure ${phase}`);
+      };
+      const result=await runExport(id,{state:ledger,reader,objects:r2Objects(this.env.EXPORTS),claim:{owner,fence:acquired.fence},clock},{pageStep:(ordinal,fn)=>step.do(`export-page-${ordinal}`,{retries:{limit:2,delay:'1 second',backoff:'constant'}},fn),finalStep:fn=>step.do('finalize-export',{retries:{limit:2,delay:'1 second',backoff:'constant'}},fn),beforeReady:()=>injectFinal('before-ready'),afterReady:()=>injectFinal('after-ready'),afterChunkPut:async (ordinal) => {
         if (ordinal !== 1) return;
         const write=await this.env.DB.prepare('INSERT OR IGNORE INTO fixture_faults (job_id) VALUES (?)').bind(id).run();
         if (write.meta.changes === 1) {

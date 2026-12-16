@@ -84,15 +84,34 @@ export async function runExport(jobId, {state, reader, objects, claim, clock}, h
   const manifest = {version: 1, jobId, bounds: job.bounds, fields: job.fields, chunks};
   const bytes = encoder.encode(JSON.stringify(manifest));
   const entry = {key: `${jobId}/attempts/${claim.fence}/manifest`, size: bytes.byteLength, digest: await digest(bytes)};
-  await storeImmutable(objects, entry.key, bytes);
-  await verify(objects, entry);
-  for (const item of chunks) await verify(objects, item);
-  await reader.authorize(job);
-  await hooks.beforeReady?.();
-  await verify(objects, entry);
-  for (const item of chunks) await verify(objects, item);
-  await reader.authorize(job);
-  await state.markReady(jobId, entry, claim.owner, claim.fence, clock());
+  const checkObjects = async () => {
+    await verify(objects, entry);
+    for (let ordinal=0; ordinal<chunks.length; ordinal++) {
+      const saved=await state.getChunk(jobId,ordinal);
+      if (!saved || JSON.stringify(saved)!==JSON.stringify(chunks[ordinal])) throw Error('chunk receipt mismatch');
+      await verify(objects, chunks[ordinal]);
+    }
+    await reader.authorize(job);
+  };
+  const finalize = async () => {
+    await reader.authorize(job);
+    const current=await state.get(jobId);
+    if (current?.status==='ready') {
+      if (JSON.stringify(current.manifest)!==JSON.stringify(entry)) throw Error('manifest mismatch');
+    } else await assertClaim();
+    await storeImmutable(objects, entry.key, bytes);
+    await checkObjects();
+    await hooks.beforeReady?.();
+    await checkObjects();
+    await state.markReady(jobId, entry, claim.owner, claim.fence, clock());
+    await hooks.afterReady?.();
+    return entry;
+  };
+  const finalized=hooks.finalStep ? await hooks.finalStep(finalize) : await finalize();
+  if (JSON.stringify(finalized)!==JSON.stringify(entry)) throw Error('manifest mismatch');
+  const committed=await state.get(jobId);
+  if (committed?.status!=='ready' || JSON.stringify(committed.manifest)!==JSON.stringify(entry)) throw Error('ready receipt mismatch');
+  await checkObjects();
   return {jobId, status: 'ready', manifest: entry};
 }
 
