@@ -28,8 +28,9 @@ export async function identity(target, token, fetcher = fetch) {
   return json.result;
 }
 
-export async function startBinding({ mode, target, configPath, token, sessionFactory, miniflareModule, fetcher }) {
+export async function startBinding({ mode, target, configPath, token, sessionFactory, miniflareModule, fetcher, cursorKey }) {
   if (mode !== 'local' && mode !== 'remote') throw Error('explicit local or remote mode required');
+  if (mode !== 'local' && cursorKey !== undefined) throw Error('cursor fixture key is local only');
   let session;
   let mf;
   try {
@@ -57,7 +58,7 @@ export async function startBinding({ mode, target, configPath, token, sessionFac
     mf = new Miniflare({workers: [
       {config:{name:'gateway', compatibilityDate:'2026-12-06', manifest:{mainModule:'workers/gateway/index.mjs', modules:{'workers/gateway/index.mjs':file('workers/gateway/index.mjs')}}, env:{CORE:{type:'worker',worker:'fault'}}}},
       {config:{name:'fault', compatibilityDate:'2026-12-06', manifest:{mainModule:'fault.mjs',modules:{'fault.mjs':{type:'esm',contents:`export default {async fetch(request,env){const body=request.method==='POST'?await request.clone().json().catch(()=>({})):{}; if(typeof body.source==='string' && body.source.endsWith('/lost')) await env.DB.prepare('UPDATE t02_fault_attempts SET n=n+1').run(); const result=await env.CORE.fetch(request); if(typeof body.source==='string' && body.source.endsWith('/lost') && result.ok) throw Error('injected lost response after commit'); return result;}}`}}}, env:{CORE:{type:'worker',worker:'core'},DB:db}}, dev},
-      {config:{name:'core', compatibilityDate:'2026-12-06', manifest:{mainModule:'workers/core/index.mjs', modules:Object.fromEntries(paths.map(p=>[p,file(p)]))},env:{DB:db}}, dev},
+      {config:{name:'core', compatibilityDate:'2026-12-06', manifest:{mainModule:'workers/core/index.mjs', modules:Object.fromEntries(paths.map(p=>[p,file(p)]))},env:{DB:db,...(cursorKey ? {SEARCH_CURSOR_KEY:{type:'text',value:cursorKey}} : {})}}, dev},
     ]});
     const binding = await mf.getD1Database('DB', 'core');
     const gateway = await mf.getWorker('gateway');

@@ -3,7 +3,7 @@ import { readJson } from './artifacts.mjs';
 // PoC Registry supports only managed run directories and numeric version roots.
 const prefix = '/api/2.0/mlflow/';
 export const registryRoutes = new Set([
-  'POST registered-models/create', 'GET registered-models/get',
+  'POST registered-models/create', 'GET registered-models/get', 'GET registered-models/search',
   'POST model-versions/create', 'GET model-versions/get',
   'GET model-versions/get-download-uri', 'POST registered-models/alias',
   'GET registered-models/alias',
@@ -50,9 +50,10 @@ const acceptedFields = {
   'registered-models/alias': ['name', 'alias', 'version'],
 };
 
-export async function registryRequest(request, db, digest) {
+export async function registryRequest(request, db, digest, cursorKey) {
   const url = new URL(request.url);
   const path = url.pathname.slice(prefix.length);
+  if (path === 'registered-models/search') return searchModels(url, db, digest, cursorKey);
   const write = request.method === 'POST';
   let body;
   try {
@@ -131,4 +132,50 @@ export async function registryRequest(request, db, digest) {
     if (String(e).includes('invalid model directory')) return invalid();
     return failure(503, 'TEMPORARILY_UNAVAILABLE', 'Registry unavailable');
   }
+}
+
+// A cursor is bound to the credential and selected query. Current grants are
+// rechecked in the query on every page, including after a grant withdrawal.
+async function searchModels(url, db, digest, cursorKey) {
+  const params = url.searchParams;
+  if (['max_results','page_token','filter'].some(k => params.getAll(k).length > 1)) return invalid();
+  // Current local Registry has no model tags, so the stock SDK's default
+  // non-prompt predicate matches every model. Revisit before adding tags.
+  if ([...params.keys()].some(k => !['max_results', 'page_token', 'filter'].includes(k)) || !['', "tag.`mlflow.prompt.is_prompt` != 'true'"].includes(params.get('filter') || '')) return invalid();
+  const rawLimit = params.get('max_results') || '100';
+  if (!/^[1-9][0-9]*$/.test(rawLimit) || +rawLimit > 1000) return invalid();
+  const limit = +rawLimit;
+  const filter = params.get('filter') || '';
+  if (typeof cursorKey !== 'string' || !/^[0-9a-f]{64}$/.test(cursorKey)) return failure(503,'TEMPORARILY_UNAVAILABLE','Search unavailable');
+  const keyBytes = Uint8Array.from(cursorKey.match(/../g), b => parseInt(b,16));
+  const key = await crypto.subtle.importKey('raw', keyBytes, { name:'HMAC', hash:'SHA-256' }, false, ['sign','verify']);
+  const signed = encoded => new TextEncoder().encode(encoded+'.'+digest);
+  let after = '';
+  if (params.has('page_token')) {
+    try {
+      const [encoded, mac, extra] = params.get('page_token').split('.');
+      if (!encoded || !mac || extra || encoded.length > 512 || !/^[a-f0-9]{64}$/.test(mac)) return invalid();
+      const valid = await crypto.subtle.verify('HMAC', key, Uint8Array.from(mac.match(/../g), b => parseInt(b,16)), signed(encoded));
+      const cursor = JSON.parse(atob(encoded));
+      if (!valid || cursor.limit !== limit || cursor.filter !== filter || !validName(cursor.after)) return invalid();
+      after = cursor.after;
+    } catch { return invalid(); }
+  }
+  try {
+    const active = await db.prepare('SELECT 1 FROM credentials WHERE digest=? AND revoked=0 AND expires_at>unixepoch()').bind(digest).first();
+    if (!active) return denied();
+    const rows = (await db.prepare(`SELECT m.name,m.created_at FROM registered_models m
+      JOIN model_permissions p ON p.name=m.name AND p.action='read'
+      JOIN credentials c ON c.id=p.credential_id
+      WHERE c.digest=? AND c.revoked=0 AND c.expires_at>unixepoch() AND m.name>?
+      ORDER BY m.name LIMIT ?`).bind(digest,after,limit+1).all()).results;
+    const page = rows.slice(0,limit).map(row => ({name:row.name,creation_timestamp:row.created_at,last_updated_timestamp:row.created_at}));
+    const result = {registered_models:page};
+    if (rows.length > limit) {
+      const encoded = btoa(JSON.stringify({after:page.at(-1).name,limit,filter}));
+      const mac = await crypto.subtle.sign('HMAC',key,signed(encoded));
+      result.next_page_token = encoded+'.'+Array.from(new Uint8Array(mac),b=>b.toString(16).padStart(2,'0')).join('');
+    }
+    return Response.json(result, {headers:{'cache-control':'private, no-store'}});
+  } catch { return failure(503,'TEMPORARILY_UNAVAILABLE','Registry unavailable'); }
 }
