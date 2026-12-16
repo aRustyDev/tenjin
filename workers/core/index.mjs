@@ -1,5 +1,5 @@
 import { registryRequest, registryRoutes } from './registry.mjs';
-import { trackingRoutes, handleTracking } from './tracking.mjs';
+import { trackingRoutes, handleTracking, browserRunSearch } from './tracking.mjs';
 import { artifactRequest, expireUploads, reconcileUpload } from './artifacts.mjs';
 const json = (status, error_code, message) => Response.json({ error_code, message }, { status });
 const encoder = new TextEncoder();
@@ -19,6 +19,7 @@ export default {
     const digest = await tokenDigest(request.headers.get('authorization'));
     if (!digest) return json(401, 'UNAUTHENTICATED', 'Authentication required');
     const url = new URL(request.url);
+    if (request.method === 'GET' && url.pathname === '/internal/browser/runs/search') return browserRunSearch(url, env.DB, digest, env.SEARCH_CURSOR_KEY);
     const expiry = request.method === 'POST' && url.pathname.match(/^\/internal\/artifacts\/expire\/([A-Za-z0-9_-]{1,128})$/);
     if (expiry) {
       try { return await expireUploads(env, digest, expiry[1]); }
@@ -47,7 +48,7 @@ export default {
     }
     const now = Math.floor(Date.now() / 1000);
     if (trackingRoutes.has(`${request.method} ${url.pathname}`) || (request.method === 'GET' && /^\/api\/2\.0\/mlflow\/logged-models\/[A-Za-z0-9_-]{1,128}$/.test(url.pathname))) {
-      return handleTracking(request, env.DB, digest, now);
+      return handleTracking(request, env.DB, digest, now, env.SEARCH_CURSOR_KEY);
     }
     let resource;
     let action;

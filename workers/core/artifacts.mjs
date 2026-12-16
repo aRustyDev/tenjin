@@ -57,6 +57,18 @@ async function invoke(env, identity, action, resource, operation) {
     headers: { 'content-type': 'application/json' }, body: JSON.stringify({ grant, action, resource, operation }) }));
 }
 
+// Existing generations created before the migration retain the legacy binding.
+function profileFor(row) {
+  return row.storage_profile ? { profile: row.storage_profile } : {};
+}
+
+// Completed purge generations are tombstones for a logical path. Newer
+// in-progress uploads leave the last completed generation visible.
+const currentGeneration = `NOT EXISTS (SELECT 1 FROM artifact_uploads newer
+  WHERE newer.experiment_id=artifact_uploads.experiment_id AND newer.run_id=artifact_uploads.run_id
+    AND newer.path=artifact_uploads.path AND newer.rowid>artifact_uploads.rowid
+    AND newer.state IN ('available','purge-claimed','purged'))`;
+
 function listing(rows, path) {
   const prefix = path ? path.replace(/\/$/, '') + '/' : '';
   const files = new Map();
@@ -95,10 +107,10 @@ async function pinnedArtifact(env, digest, action, decoded) {
     const rows = await env.DB.prepare(`SELECT f.path, u.size ${files} ORDER BY f.path`).bind(...args).all();
     return listing(rows.results, path);
   }
-  const row = await env.DB.prepare(`SELECT u.object_key ${files} AND f.path=?`).bind(...args, path).first();
+  const row = await env.DB.prepare(`SELECT u.* ${files} AND f.path=?`).bind(...args, path).first();
   if (!row) return error(404, 'RESOURCE_DOES_NOT_EXIST', 'Artifact not found');
   const response = await invoke(env, { ...identity, digest, role: 'read', model }, 'download',
-    `registry/${model}/${version}/${path}`, { key: row.object_key });
+    `registry/${model}/${version}/${path}`, { key: row.object_key, ...profileFor(row) });
   if (response.status === 403) return denied();
   return response.ok ? Response.json(await response.json()) : unavailable();
 }
@@ -150,19 +162,29 @@ export async function artifactRequest(request, env, digest) {
   if (!env.TRANSFER || !env.GRANT_SIGNING_KEY) return unavailable();
   const resource = `${target.experiment}/${target.run}/${target.path}`;
   if (action === 'list') {
-    const rows = await env.DB.prepare(`SELECT path, size FROM artifact_uploads WHERE experiment_id = ? AND run_id = ? AND state = 'available' AND ${permission} ORDER BY rowid ASC`)
+    const rows = await env.DB.prepare(`SELECT path, size FROM artifact_uploads WHERE experiment_id = ? AND run_id = ? AND state = 'available' AND ${currentGeneration} AND ${permission} ORDER BY rowid ASC`)
       .bind(target.experiment, target.run, digest, Math.floor(Date.now() / 1000), target.experiment, role).all();
     return listing(rows.results, target.path);
   }
   if (action === 'create') {
     const uploadId = crypto.randomUUID();
     const key = `generations/${crypto.randomUUID()}`;
-    const inserted = await env.DB.prepare(`INSERT INTO artifact_uploads(upload_id, experiment_id, run_id, path, object_key, num_parts, state)
-      SELECT ?, ?, ?, ?, ?, ?, 'reserved' WHERE ${permission} AND EXISTS (SELECT 1 FROM runs WHERE run_id = ? AND experiment_id = ?)`)
-      .bind(uploadId, target.experiment, target.run, target.path, key, input.num_parts,
+    // Enable only with the migration and both bindings configured. Classification
+    // is derived from Core's authorized catalog, never from client input.
+    let profile;
+    if (env.PROFILE_ROUTING === '1') {
+      const model = await env.DB.prepare(`SELECT model_id FROM logged_models
+        WHERE source_run_id=? AND experiment_id=? AND
+          (directory=? OR substr(?,1,length(directory)+1)=directory || '/') LIMIT 1`)
+        .bind(target.run, target.experiment, target.path, target.path).first();
+      profile = model ? 'model-weights' : 'run-artifacts';
+    }
+    const inserted = await env.DB.prepare(`INSERT INTO artifact_uploads(upload_id, experiment_id, run_id, path, object_key, num_parts, state${profile ? ', storage_profile' : ''})
+      SELECT ?, ?, ?, ?, ?, ?, 'reserved'${profile ? ', ?' : ''} WHERE ${permission} AND EXISTS (SELECT 1 FROM runs WHERE run_id = ? AND experiment_id = ?)`)
+      .bind(uploadId, target.experiment, target.run, target.path, key, input.num_parts, ...(profile ? [profile] : []),
         digest, now, target.experiment, 'upload', target.run, target.experiment).run();
     if (!inserted.meta.changes) return denied();
-    const initialized = await invoke(env, identity, 'create', resource, { uploadId, key, numParts: input.num_parts, writeId: uploadId });
+    const initialized = await invoke(env, identity, 'create', resource, { uploadId, key, numParts: input.num_parts, writeId: uploadId, ...(profile ? { profile } : {}) });
     if (!initialized.ok) return unavailable();
     const created = await initialized.json();
     if (typeof created.providerUploadId !== 'string' || !created.providerUploadId) return unavailable();
@@ -171,16 +193,16 @@ export async function artifactRequest(request, env, digest) {
       WHERE upload_id = ? AND state = 'reserved' AND ${permission}`)
       .bind(created.providerUploadId, admitted + uploadLifetimeSeconds, uploadId, digest, admitted, target.experiment, 'upload').run();
     if (!marked.meta.changes) return denied();
-    const issued = await invoke(env, identity, 'issue', resource, { uploadId, providerUploadId: created.providerUploadId, key, numParts: input.num_parts });
+    const issued = await invoke(env, identity, 'issue', resource, { uploadId, providerUploadId: created.providerUploadId, key, numParts: input.num_parts, ...(profile ? { profile } : {}) });
     if (!issued.ok) return unavailable();
     const result = await issued.json();
     return Response.json({ upload_id: uploadId, credentials: result.credentials });
   }
   if (action === 'download') {
-    const row = await env.DB.prepare(`SELECT object_key, size FROM artifact_uploads WHERE experiment_id = ? AND run_id = ? AND path = ? AND state = 'available' AND ${permission} ORDER BY rowid DESC LIMIT 1`)
+    const row = await env.DB.prepare(`SELECT * FROM artifact_uploads WHERE experiment_id = ? AND run_id = ? AND path = ? AND state = 'available' AND ${currentGeneration} AND ${permission} ORDER BY rowid DESC LIMIT 1`)
       .bind(target.experiment, target.run, target.path, digest, Math.floor(Date.now() / 1000), target.experiment, role).first();
     if (!row) return error(404, 'RESOURCE_DOES_NOT_EXIST', 'Artifact not found');
-    const response = await invoke(env, identity, 'download', resource, { key: row.object_key });
+    const response = await invoke(env, identity, 'download', resource, { key: row.object_key, ...profileFor(row) });
     if (!response.ok) return unavailable();
     // The local byte fixture does not implement ranged GET. An absent size makes
     // the pinned SDK use its direct, non-ranged download path.
@@ -215,13 +237,13 @@ async function finishUpload(env, identity, row, action, parts, expiry = false) {
       identity.experiment, identity.run, identity.digest, now, identity.experiment, 'upload', ...(expiry ? [now] : [])).run();
   if (!acquired.meta.changes) return error(409, 'INVALID_STATE', 'Upload is not available');
   const resource = `${identity.experiment}/${identity.run}/${row.path}`;
-  const response = await invoke(env, identity, action, resource, { uploadId: row.upload_id, providerUploadId: row.provider_upload_id, key: row.object_key, ...(parts ? { parts } : {}) });
+  const response = await invoke(env, identity, action, resource, { uploadId: row.upload_id, providerUploadId: row.provider_upload_id, key: row.object_key, ...profileFor(row), ...(parts ? { parts } : {}) });
   if (!response.ok) return unavailable();
   const result = await response.json();
   if (action === 'abort' && (response.status !== 200 || !result || typeof result !== 'object' ||
       Array.isArray(result) || Object.keys(result).length !== 0)) return unavailable();
   if (action === 'complete') {
-    const verification = await invoke(env, identity, 'inspect', resource, { uploadId: row.upload_id, providerUploadId: row.provider_upload_id, key: row.object_key });
+    const verification = await invoke(env, identity, 'inspect', resource, { uploadId: row.upload_id, providerUploadId: row.provider_upload_id, key: row.object_key, ...profileFor(row) });
     if (!verification.ok) return unavailable();
     const observed = await verification.json();
     if (observed.state !== 'complete' || observed.writeId !== row.upload_id || !Number.isSafeInteger(observed.size) || observed.size < 0 || observed.size !== result.size) return unavailable();
@@ -277,7 +299,7 @@ export async function reconcileUpload(env, identity, uploadId) {
   if (!claimed.meta.changes) return error(409, 'INVALID_STATE', 'Upload claim unavailable');
   const fence = row.claim_fence + 1;
   const resource = `${row.experiment_id}/${row.run_id}/${row.path}`;
-  const response = await invoke(env, identity, 'inspect', resource, { uploadId, providerUploadId: row.provider_upload_id, key: row.object_key });
+  const response = await invoke(env, identity, 'inspect', resource, { uploadId, providerUploadId: row.provider_upload_id, key: row.object_key, ...profileFor(row) });
   if (!response.ok) return unavailable();
   const observed = await response.json();
   if (observed.state !== 'complete' || observed.writeId !== uploadId || !Number.isSafeInteger(observed.size) || observed.size < 0) {
@@ -287,4 +309,71 @@ export async function reconcileUpload(env, identity, uploadId) {
     WHERE upload_id = ? AND state = 'completing' AND claim_fence = ? AND claim_expires_at > ? AND ${permission}`)
     .bind(observed.size, uploadId, fence, Math.floor(Date.now() / 1000), identity.digest, Math.floor(Date.now() / 1000), identity.experiment, 'upload').run();
   return committed.meta.changes ? Response.json({ state: 'available' }) : unavailable();
+}
+
+// Private maintenance primitive. Claiming hides a generation before deletion.
+// The pin check and transition are one database write, so a concurrent version
+// snapshot and this claim cannot both win. A caller must separately establish
+// exact-object deletion and recovery before exposing a purge operation.
+export async function claimArtifactPurge(env, identity, uploadId) {
+  if (!identity || identity.role !== 'purge') return denied();
+  // Do not create tombstones until the corresponding snapshot trigger exists.
+  try {
+    if (!await env.DB.prepare('SELECT version FROM artifact_purge_safety WHERE version=1').bind().first()) return unavailable();
+  } catch { return unavailable(); }
+  const now = Math.floor(Date.now() / 1000);
+  const actor = await env.DB.prepare(`SELECT c.id FROM credentials c JOIN permissions p ON p.credential_id=c.id
+    WHERE c.id=? AND c.digest=? AND c.revoked=0 AND c.expires_at>? AND p.experiment_id=? AND p.action='purge'`)
+    .bind(identity.id, identity.digest, now, identity.experiment).first();
+  if (!actor) return denied();
+  const claimed = await env.DB.prepare(`UPDATE artifact_uploads SET state='purge-claimed', claim_fence=claim_fence+1
+    WHERE upload_id=? AND experiment_id=? AND run_id=? AND state='available'
+      AND NOT EXISTS (SELECT 1 FROM model_version_files f WHERE f.upload_id=artifact_uploads.upload_id)
+      AND NOT EXISTS (SELECT 1 FROM artifact_uploads active
+        WHERE active.experiment_id=artifact_uploads.experiment_id AND active.run_id=artifact_uploads.run_id
+          AND active.path=artifact_uploads.path AND active.state IN ('reserved','uploading','completing','aborting'))
+      AND ${permission}`).bind(uploadId, identity.experiment, identity.run,
+        identity.digest, now, identity.experiment, 'purge').run();
+  return claimed.meta.changes ? Response.json({state:'purge-claimed'}) : error(409,'INVALID_STATE','Purge claim unavailable');
+}
+
+// Reconcile only through a provider that atomically compares the generation's
+// write identity before deletion. An unavailable or ambiguous result retains
+// the claim. A later attempt can prove the same key absent or delete it once.
+export async function reconcileArtifactPurge(env, identity, uploadId) {
+  if (!identity || identity.role !== 'purge') return denied();
+  // Do not create tombstones until the corresponding snapshot trigger exists.
+  try {
+    if (!await env.DB.prepare('SELECT version FROM artifact_purge_safety WHERE version=1').bind().first()) return unavailable();
+  } catch { return unavailable(); }
+  const now = Math.floor(Date.now() / 1000);
+  const actor = await env.DB.prepare(`SELECT c.id FROM credentials c JOIN permissions p ON p.credential_id=c.id
+    WHERE c.id=? AND c.digest=? AND c.revoked=0 AND c.expires_at>? AND p.experiment_id=? AND p.action='purge'`)
+    .bind(identity.id, identity.digest, now, identity.experiment).first();
+  if (!actor) return denied();
+  const row = await env.DB.prepare(`SELECT * FROM artifact_uploads WHERE upload_id=? AND experiment_id=? AND run_id=?`)
+    .bind(uploadId, identity.experiment, identity.run).first();
+  if (!row) return error(404, 'RESOURCE_DOES_NOT_EXIST', 'Generation not found');
+  if (row.state === 'purged') return Response.json({state:'purged'});
+  if (row.state !== 'purge-claimed') return error(409, 'INVALID_STATE', 'Generation has no purge claim');
+  const won = await env.DB.prepare(`UPDATE artifact_uploads SET claim_fence=claim_fence+1, claim_expires_at=?
+    WHERE upload_id=? AND experiment_id=? AND run_id=? AND state='purge-claimed' AND claim_fence=?
+      AND (claim_expires_at IS NULL OR claim_expires_at<=?) AND ${permission}`)
+    .bind(now+30, uploadId, identity.experiment, identity.run, row.claim_fence, now,
+      identity.digest, now, identity.experiment, 'purge').run();
+  if (!won.meta.changes) return error(409, 'INVALID_STATE', 'Purge claim unavailable');
+  const fence = row.claim_fence + 1;
+  const response = await invoke(env, identity, 'conditional-purge', `${row.experiment_id}/${row.run_id}/${row.path}`,
+    { uploadId, key:row.object_key, protocol:'conditional-delete-v1', ...profileFor(row) });
+  if (!response.ok) return unavailable();
+  let outcome;
+  try { outcome = await response.json(); } catch { return unavailable(); }
+  if (!outcome || !['deleted','absent'].includes(outcome.state)) return unavailable();
+  const settled = Math.floor(Date.now()/1000);
+  const updated = await env.DB.prepare(`UPDATE artifact_uploads SET state='purged', claim_expires_at=NULL
+    WHERE upload_id=? AND experiment_id=? AND run_id=? AND state='purge-claimed' AND claim_fence=?
+      AND claim_expires_at>? AND ${permission}`)
+    .bind(uploadId, identity.experiment, identity.run, fence, settled,
+      identity.digest, settled, identity.experiment, 'purge').run();
+  return updated.meta.changes ? Response.json({state:'purged'}) : unavailable();
 }

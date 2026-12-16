@@ -62,7 +62,8 @@ export async function startBinding({ mode, target, configPath, token, sessionFac
     ]});
     const binding = await mf.getD1Database('DB', 'core');
     const gateway = await mf.getWorker('gateway');
-    return {db:binding, gateway, url:(await mf.ready).toString(), async dispose(){try {await mf.dispose();} finally {if(session) await session.dispose();}}};
+    const core = await mf.getWorker('core');
+    return {db:binding, gateway, core, url:(await mf.ready).toString(), async dispose(){try {await mf.dispose();} finally {if(session) await session.dispose();}}};
   } catch (error) {
     try {if(mf) await mf.dispose();} finally {if(session?.dispose) await session.dispose();}
     throw error;

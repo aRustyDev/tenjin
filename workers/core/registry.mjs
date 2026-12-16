@@ -37,6 +37,26 @@ function managedSource(source) {
   return { run, experiment, directory };
 }
 
+// External references are returned to the authorized client for resolution.
+// Restrict schemes and query fields so bearer credentials cannot be stored.
+function externalSource(value) {
+  if (typeof value !== 'string' || value.length > 1024 || /[\x00-\x20\x7f]/.test(value)) return null;
+  try {
+    const uri = new URL(value);
+    if (!uri.hostname || uri.password || uri.hash || !uri.pathname || uri.pathname === '/') return null;
+    const scheme = uri.protocol.slice(0, -1);
+    const azureFs = ['abfs', 'abfss', 'wasbs'].includes(scheme);
+    if (uri.username && (!azureFs || !/^[a-z0-9-]{3,63}$/.test(uri.username))) return null;
+    if (azureFs && (!uri.username || !/\.(?:dfs|blob)\.core\.windows\.net$/.test(uri.hostname))) return null;
+    const isProvider = ['s3', 'az', 'hf'].includes(scheme) || azureFs ||
+      (scheme === 'https' && (uri.hostname === 'huggingface.co' || uri.hostname.endsWith('.blob.core.windows.net')));
+    if (!isProvider || uri.port) return null;
+    // The pinned S3 and Azure clients ignore query versions when reading bytes.
+    if (uri.search) return null;
+    return value;
+  } catch { return null; }
+}
+
 function versionResponse(row) {
   return Response.json({ model_version: {
     name: row.name, version: String(row.version), source: row.source, run_id: row.run_id,
@@ -91,9 +111,17 @@ export async function registryRequest(request, db, digest, cursorKey) {
         if (!model || !source || source.run !== model.source_run_id || source.directory !== model.directory) return invalid();
         modelId = body.model_id;
       }
+      if (!source && !modelId && typeof body.source === 'string' && body.source.includes('?')) {
+        return failure(400, 'INVALID_PARAMETER_VALUE', 'External source query parameters, including provider revisions, are unsupported by the pinned client');
+      }
+      const external = !source && !modelId && externalSource(body.source);
+      if (external) {
+        if (typeof body.run_id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(body.run_id)) return invalid();
+        source = {run:body.run_id, directory:'external'};
+      }
       if (!source || (body.run_id !== undefined && body.run_id !== source.run)) return invalid();
-      const row = await db.prepare(`INSERT INTO model_versions(name, version, run_id, source, directory, created_at, actor_id${modelId ? ', model_id' : ''})
-        SELECT m.name, (SELECT coalesce(max(version),0)+1 FROM model_versions WHERE name=m.name), r.run_id, ?, ?, ?, (SELECT id FROM credentials WHERE digest=?)${modelId ? ', ?' : ''}
+      const row = await db.prepare(`INSERT INTO model_versions(name, version, run_id, source, directory, created_at, actor_id${modelId ? ', model_id' : ''}${external ? ', source_kind' : ''})
+        SELECT m.name, (SELECT coalesce(max(version),0)+1 FROM model_versions WHERE name=m.name), r.run_id, ?, ?, ?, (SELECT id FROM credentials WHERE digest=?)${modelId ? ', ?' : ''}${external ? ", 'external'" : ''}
         FROM registered_models m JOIN runs r ON r.run_id=?
         WHERE m.name=? AND r.experiment_id=coalesce(?,r.experiment_id) AND ${modelScope} AND ${sourceScope}
           ${modelId ? 'AND EXISTS (SELECT 1 FROM logged_models lm WHERE lm.model_id=? AND lm.source_run_id=r.run_id AND lm.directory=?)' : ''}
@@ -121,7 +149,7 @@ export async function registryRequest(request, db, digest, cursorKey) {
       .bind(name, ...scope, digest, aliasRoute ? alias : Number(version)).first();
     if (!row) return missing();
     if (path === 'model-versions/get-download-uri') {
-      return Response.json({ artifact_uri: `mlflow-artifacts:/registry/${name}/${row.version}` });
+      return Response.json({ artifact_uri: row.source_kind === 'external' ? row.source : `mlflow-artifacts:/registry/${name}/${row.version}` });
     }
     return versionResponse(row);
   } catch (e) {
@@ -129,6 +157,7 @@ export async function registryRequest(request, db, digest, cursorKey) {
       return failure(400, 'RESOURCE_ALREADY_EXISTS', 'Model already exists');
     }
     if (String(e).includes('empty model source')) return missing();
+    if (String(e).includes('source purge pending')) return failure(409, 'INVALID_STATE', 'Source purge is pending');
     if (String(e).includes('invalid model directory')) return invalid();
     return failure(503, 'TEMPORARILY_UNAVAILABLE', 'Registry unavailable');
   }

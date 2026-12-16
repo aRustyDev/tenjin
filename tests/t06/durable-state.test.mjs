@@ -1,0 +1,144 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync, mkdtempSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {exportState} from '../../workers/core/export-state.mjs';
+import {runExport, downloadExport} from '../../workers/export/local-workflow.mjs';
+
+function adapter(sqlite) {
+  return {prepare(sql) { return {bind(...args) { const stmt=sqlite.prepare(sql); return {
+    async first() { return stmt.get(...args) ?? null; },
+    async run() { return {meta:{changes:Number(stmt.run(...args).changes)}}; },
+  }; }}; }};
+}
+function seedAccess(sqlite) {
+  sqlite.exec(readFileSync(new URL('../../workers/core/schema.sql',import.meta.url),'utf8'));
+  sqlite.exec("INSERT INTO credentials VALUES ('owner','fixture',0,9999999999); INSERT INTO permissions VALUES ('owner','one','read'),('owner','one','export');");
+}
+
+test('durable admission deduplicates and stale claims cannot publish', async () => {
+  const dir=mkdtempSync(join(tmpdir(),'tenjin-export-db-'));
+  let db;
+  try {
+    db=new DatabaseSync(join(dir,'fixture.sqlite'));
+    db.exec('CREATE TABLE runs(run_id TEXT PRIMARY KEY)');
+    seedAccess(db);
+    db.exec(readFileSync(new URL('../../workers/core/migrations/0008_export_jobs.sql',import.meta.url),'utf8'));
+    let state=exportState(adapter(db));
+    const input={principal:'owner',requestId:'req',bounds:{upper:3,experimentIds:['one']},fields:['id'],maxPages:4};
+    const [job,duplicate]=await Promise.all([state.admit(input),state.admit(input)]);
+    assert.equal(job.id,duplicate.id);
+    await assert.rejects(state.admit({...input,fields:['other']}),/conflict/);
+    const first=await state.claim(job.id,'worker1',10,5);
+    assert.equal(await state.claim(job.id,'worker2',14,5),null);
+    db.close();
+    db=new DatabaseSync(join(dir,'fixture.sqlite'));
+    state=exportState(adapter(db));
+    const second=await state.claim(job.id,'worker2',15,5);
+    assert.equal(second.fence,first.fence+1);
+    const manifest={key:'manifest',digest:'abc',size:10};
+    await assert.rejects(state.markReady(job.id,manifest,'worker1',first.fence,16),/claim lost/);
+    assert.equal(await state.markReady(job.id,manifest,'worker2',second.fence,16),true);
+    assert.equal(await state.markReady(job.id,manifest,'worker2',second.fence,16),true);
+    db.exec("DELETE FROM permissions WHERE credential_id='owner' AND action='export'");
+    await assert.rejects(state.markReady(job.id,manifest,'worker2',second.fence,16),/claim lost/);
+    db.exec("INSERT INTO permissions VALUES ('owner','one','export')");
+    await assert.rejects(state.markReady(job.id,{...manifest,digest:'bad'},'worker2',second.fence,16),/claim lost/);
+    assert.equal((await state.get(job.id)).status,'ready');
+  } finally {
+    db?.close();
+    rmSync(dir,{recursive:true,force:true});
+  }
+});
+
+test('old claimant cannot publish or contaminate the new claimant after source change', async () => {
+  const sqlite=new DatabaseSync(':memory:');
+  try {
+    sqlite.exec('CREATE TABLE runs(run_id TEXT PRIMARY KEY)');
+    seedAccess(sqlite);
+    sqlite.exec(readFileSync(new URL('../../workers/core/migrations/0008_export_jobs.sql',import.meta.url),'utf8'));
+    const state=exportState(adapter(sqlite));
+    const job=await state.admit({principal:'owner',requestId:'req',bounds:{upper:2,experimentIds:['one']},fields:['id'],maxPages:2});
+    const old=await state.claim(job.id,'old',10,5);
+    let time=11, value=1;
+    const records=new Map();
+    const objects={async get(k){return records.get(k)??null;},async putIfAbsent(k,v){if(records.has(k))return false;records.set(k,v.slice());return true;}};
+    const reader={async authorize(){}, async page(){return {rows:[{id:value}],next:null};}};
+    let release, waiting;
+    const held=new Promise(resolve=>{release=resolve;});
+    const inFlight=new Promise(resolve=>{waiting=resolve;});
+    const stale=runExport(job.id,{state,reader,objects,claim:{owner:'old',fence:old.fence},clock:()=>time},{afterClaimBeforePut(){waiting();return held;}});
+    await inFlight;
+    time=15;
+    const current=await state.claim(job.id,'new',time,10);
+    value=99;
+    release();
+    await assert.rejects(stale,/claim lost/);
+    await runExport(job.id,{state,reader,objects,claim:{owner:'new',fence:current.fence},clock:()=>time});
+    assert.equal((await state.get(job.id)).status,'ready');
+    assert.equal((await state.getChunk(job.id,0)).fence,current.fence);
+    const chunks=await downloadExport(job.id,'owner',{state,reader,objects});
+    assert.deepEqual(JSON.parse(new TextDecoder().decode(chunks[0])),[{id:99}]);
+    assert.ok(records.has(`${job.id}/attempts/${old.fence}/chunks/0`));
+    // The old invocation has finished, so its abandoned local prefix can be retired.
+    records.delete(`${job.id}/attempts/${old.fence}/chunks/0`);
+    assert.equal(records.has(`${job.id}/attempts/${old.fence}/chunks/0`),false);
+    assert.ok(records.has(`${job.id}/attempts/${current.fence}/chunks/0`));
+  } finally {sqlite.close();}
+});
+
+test('new claimant reuses a committed old-fence page after the source changes', async () => {
+  const sqlite=new DatabaseSync(':memory:');
+  try {
+    sqlite.exec('CREATE TABLE runs(run_id TEXT PRIMARY KEY)');
+    seedAccess(sqlite);
+    sqlite.exec(readFileSync(new URL('../../workers/core/migrations/0008_export_jobs.sql',import.meta.url),'utf8'));
+    const state=exportState(adapter(sqlite));
+    const job=await state.admit({principal:'owner',requestId:'req',bounds:{upper:2,experimentIds:['one']},fields:['id'],maxPages:3});
+    const old=await state.claim(job.id,'old',10,5);
+    let time=11, first=1, reads=0;
+    const records=new Map();
+    const objects={async get(k){return records.get(k)??null;},async putIfAbsent(k,v){if(records.has(k))return false;records.set(k,v.slice());return true;}};
+    const reader={async authorize(){},async page(_job,cursor){reads++; return cursor===null ? {rows:[{id:first}],next:1} : {rows:[{id:2}],next:null};}};
+    await assert.rejects(runExport(job.id,{state,reader,objects,claim:{owner:'old',fence:old.fence},clock:()=>time},{afterChunk(){throw Error('interrupted');}}),/interrupted/);
+    assert.equal(reads,1);
+    const receipt=await state.getChunk(job.id,0);
+    assert.equal(receipt.fence,old.fence);
+    time=15; first=99;
+    const current=await state.claim(job.id,'new',time,10);
+    await runExport(job.id,{state,reader,objects,claim:{owner:'new',fence:current.fence},clock:()=>time});
+    assert.equal(reads,2);
+    const chunks=await downloadExport(job.id,'owner',{state,reader,objects});
+    assert.deepEqual(JSON.parse(new TextDecoder().decode(chunks[0])),[{id:1}]);
+    assert.equal((await state.getChunk(job.id,1)).fence,current.fence);
+  } finally {sqlite.close();}
+});
+
+test('takeover ignores a complete old-fence object without a receipt', async () => {
+  const sqlite=new DatabaseSync(':memory:');
+  try {
+    sqlite.exec('CREATE TABLE runs(run_id TEXT PRIMARY KEY)');
+    seedAccess(sqlite);
+    sqlite.exec(readFileSync(new URL('../../workers/core/migrations/0008_export_jobs.sql',import.meta.url),'utf8'));
+    const state=exportState(adapter(sqlite));
+    const job=await state.admit({principal:'owner',requestId:'uncommitted',bounds:{upper:2,experimentIds:['one']},fields:['id'],maxPages:2});
+    const old=await state.claim(job.id,'old',10,5);
+    let time=11, value=1, reads=0;
+    const records=new Map();
+    const objects={async get(k){return records.get(k)??null;},async putIfAbsent(k,v){if(records.has(k))return false;records.set(k,v.slice());return true;}};
+    const reader={async authorize(){},async page(){reads++;return {rows:[{id:value}],next:null};}};
+    await assert.rejects(runExport(job.id,{state,reader,objects,claim:{owner:'old',fence:old.fence},clock:()=>time},{afterChunkPut(){throw Error('put acknowledged lost');}}),/put acknowledged lost/);
+    assert.ok(records.has(`${job.id}/attempts/${old.fence}/chunks/0`));
+    assert.equal(await state.getChunk(job.id,0),null);
+    time=15; value=99;
+    const current=await state.claim(job.id,'new',time,10);
+    await runExport(job.id,{state,reader,objects,claim:{owner:'new',fence:current.fence},clock:()=>time});
+    assert.equal(reads,2);
+    assert.equal((await state.getChunk(job.id,0)).fence,current.fence);
+    const chunks=await downloadExport(job.id,'owner',{state,reader,objects});
+    assert.deepEqual(JSON.parse(new TextDecoder().decode(chunks[0])),[{id:99}]);
+    assert.ok(records.has(`${job.id}/attempts/${old.fence}/chunks/0`));
+  } finally {sqlite.close();}
+});

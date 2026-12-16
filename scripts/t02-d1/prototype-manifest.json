@@ -1,0 +1,7 @@
+{
+  "after_lineage": [
+    "workers/core/migrations/0006_storage_profiles.sql",
+    "workers/core/migrations/0007_hook_receipts.sql",
+    "workers/core/migrations/0008_export_jobs.sql"
+  ]
+}

@@ -99,7 +99,7 @@ except MlflowException:
  print('PASS stock SDK lost create response')
 else:
  raise AssertionError('create unexpectedly succeeded')`;
-  const lostChild=spawn(process.env.PYTHON || 'python3',['-c',lostSDK],{stdio:'inherit',env:{PATH:process.env.PATH,TENJIN_URL:h.url,TENJIN_MODEL:fixture.model_name,TENJIN_RUN:runId,TENJIN_SOURCE:`runs:/${runId}/lost`,MLFLOW_TRACKING_TOKEN:fixture.token,MLFLOW_DISABLE_AGENT_HINT:'1',MLFLOW_HTTP_REQUEST_MAX_RETRIES:'0'}});
+  const lostChild=spawn(process.env.PYTHON || 'python3',['-c',lostSDK],{stdio:'inherit',env:{PATH:process.env.PATH,TENJIN_URL:h.url,TENJIN_MODEL:fixture.model_name,TENJIN_RUN:runId,TENJIN_SOURCE:`runs:/${runId}/lost`,MLFLOW_TRACKING_TOKEN:fixture.token,MLFLOW_DISABLE_AGENT_HINT:'1',MLFLOW_HTTP_REQUEST_MAX_RETRIES:'1',MLFLOW_HTTP_REQUEST_BACKOFF_FACTOR:'0',MLFLOW_HTTP_REQUEST_TIMEOUT:'3'}});
   assert.equal(await new Promise((resolve,reject)=>{lostChild.on('error',reject);lostChild.on('exit',resolve)}),0);
   assert.equal((await h.db.prepare('SELECT n FROM t02_fault_attempts').first()).n,1);
   assert.equal((await h.db.prepare('SELECT count(*) n FROM model_versions WHERE name=? AND source=?').bind(fixture.model_name,`runs:/${runId}/lost`).first()).n,1);

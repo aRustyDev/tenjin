@@ -63,7 +63,7 @@ export default {
         }
       }
       if (action === 'download') {
-        const url = await getSignedUrl(client, new GetObjectCommand(common), { expiresIn: ttl });
+        const url = await getSignedUrl(client, new GetObjectCommand({ ...common, ResponseContentDisposition: 'attachment' }), { expiresIn: ttl });
         // No size until ranged downloads and immutable snapshot renewal are qualified.
         return Response.json({ url, headers: {} });
       }

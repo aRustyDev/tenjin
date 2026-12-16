@@ -1,0 +1,52 @@
+// Private Core primitives for a local T05 candidate. These functions do not
+// expose HTTP routes, perform egress, or decide caller authorization.
+const encoder = new TextEncoder();
+function assertId(value) {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(value)) throw new TypeError('invalid identifier');
+}
+export async function deliveryId(event, subscription, revision, generation = 0) {
+  assertId(event); assertId(subscription);
+  if (!Number.isSafeInteger(revision) || revision < 1 || !Number.isSafeInteger(generation) || generation < 0) throw new TypeError('invalid revision');
+  const bytes = await crypto.subtle.digest('SHA-256', encoder.encode(JSON.stringify([event, subscription, revision, generation])));
+  return Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, '0')).join('');
+}
+export async function admit(db, event, subscription, revision) {
+  const id = await deliveryId(event, subscription, revision);
+  await db.prepare(`INSERT OR IGNORE INTO hook_receipts(delivery_id,event_id,subscription_id,subscription_revision)
+    SELECT ?,d.event_id,d.subscription_id,d.subscription_revision FROM webhook_deliveries d
+    JOIN hook_event_snapshots s ON s.event_id=d.event_id
+    WHERE d.event_id=? AND d.subscription_id=? AND d.subscription_revision=?`)
+    .bind(id,event,subscription,revision).run();
+  return await db.prepare('SELECT * FROM hook_receipts WHERE delivery_id=?').bind(id).first();
+}
+export async function claim(db, id, now, until) {
+  assertId(id);
+  if (!Number.isSafeInteger(now) || !Number.isSafeInteger(until) || until <= now) throw new TypeError('invalid lease');
+  return await db.prepare(`UPDATE hook_receipts SET fence=fence+1, lease_until=?
+    WHERE delivery_id=? AND outcome='pending' AND lease_until<=? AND EXISTS (
+      SELECT 1 FROM webhook_subscriptions s WHERE s.id=subscription_id
+      AND s.revision=subscription_revision AND s.enabled=1 AND s.revision=(
+        SELECT max(x.revision) FROM webhook_subscriptions x WHERE x.id=s.id))
+    RETURNING fence`).bind(until,id,now).first();
+}
+export async function settle(db, id, fence, now, outcome) {
+  assertId(id);
+  if (!Number.isSafeInteger(fence) || fence < 1 || !Number.isSafeInteger(now) || !['pending','success','failed'].includes(outcome)) throw new TypeError('invalid settlement');
+  const row = await db.prepare(`UPDATE hook_receipts SET outcome=?,lease_until=0
+    WHERE delivery_id=? AND outcome='pending' AND fence=? AND lease_until>?
+    RETURNING outcome`).bind(outcome,id,fence,now).first();
+  return row !== null;
+}
+export async function markDispatched(db, id) {
+  assertId(id);
+  await db.prepare('UPDATE hook_receipts SET dispatch=1 WHERE delivery_id=?').bind(id).run();
+}
+// Only the live claimant may record exhaustion for its own attempt. A delayed
+// DLQ notification without its current fence is insufficient evidence.
+export async function deadLetter(db, id, fence, now) {
+  assertId(id);
+  if (!Number.isSafeInteger(fence) || fence < 1 || !Number.isSafeInteger(now)) throw new TypeError('invalid dead-letter claim');
+  const row = await db.prepare(`UPDATE hook_receipts SET outcome='exhausted', lease_until=0
+    WHERE delivery_id=? AND outcome='pending' AND fence=? AND lease_until>? RETURNING outcome`).bind(id,fence,now).first();
+  return row !== null;
+}
