@@ -58,12 +58,40 @@ try {
       assert.equal((await create(name)).status,503);
       assert.deepEqual(await snapshot(),[0,0,0,0,0]);
     } finally { await db.prepare('DROP TRIGGER fail_event').run(); }
+    // Isolated D1 only. Subscriptions contain no destination and this
+    // binding has no dispatcher. A late failure must undo the entire batch.
+    await db.prepare(`INSERT INTO webhook_subscriptions VALUES
+      ('active',1,'registered_model.created',1),
+      ('disabled',1,'registered_model.created',1),
+      ('disabled',2,'registered_model.created',0),
+      ('other',1,'model_version.created',1)`).run();
+    await db.prepare(`CREATE TRIGGER fail_delivery AFTER INSERT ON webhook_deliveries
+      BEGIN SELECT RAISE(ABORT,'fixture delivery rollback'); END`).run();
+    try {
+      assert.equal((await create(name)).status,503);
+      assert.deepEqual(await snapshot(),[0,0,0,0,0]);
+      assert.equal(await scopedHits(),0);
+    } finally { await db.prepare('DROP TRIGGER fail_delivery').run(); }
     const child = spawn(python,['-B',root+'/tests/t02-d1/sdk_scoped_search.py'],{
       env,stdio:['pipe','ignore','ignore'],timeout:30000});
     const done = once(child,'close');
     child.stdin.end(JSON.stringify({url,token:fixture.token,name}));
     assert.equal((await done)[0],0,'loopback SDK create and read failed');
-    assert.deepEqual(await snapshot(),[1,1,1,1,0]);
+    assert.deepEqual(await snapshot(),[1,1,1,1,1]);
+    const pending = async () => (await db.prepare(`SELECT d.event_id,subscription_id,subscription_revision,
+      state,event_type FROM webhook_deliveries d JOIN registry_events e ON d.event_id=e.id`).all()).results;
+    const original = await pending();
+    assert.equal(original.length,1);
+    const {event_id, ...intent} = original[0];
+    assert.ok(event_id);
+    assert.deepEqual(intent,{subscription_id:'active',subscription_revision:1,
+      state:'pending',event_type:'registered_model.created'});
+    await db.prepare("INSERT INTO webhook_subscriptions VALUES ('active',2,'registered_model.created',0)").run();
+    const duplicate = await create(name);
+    assert.equal(duplicate.status,400);
+    assert.equal((await duplicate.json()).error_code,'RESOURCE_ALREADY_EXISTS');
+    assert.deepEqual(await snapshot(),[1,1,1,1,1]);
+    assert.deepEqual(await pending(),original);
     await publicSearch();
     assert.equal(await scopedHits(),1);
     // Losing only the read grant must hide the row even before revocation.
@@ -79,6 +107,6 @@ try {
   assert.equal((await create(name)).status,403);
   assert.equal(await scopedHits(),0);
   await publicSearch();
-  assert.deepEqual(await snapshot(),[1,1,1,1,0]);
-  console.log('PASS atomic grants, denied neighbor, rollback, SDK recovery, scoped FTS, unsupported public search, revocation and zero deliveries');
+  assert.deepEqual(await snapshot(),[1,1,1,1,1]);
+  console.log('PASS atomic grants, denied neighbor, event and delivery rollback, SDK recovery, scoped FTS, unsupported public search, revocation and one unsent pending row');
 } finally { await binding.dispose(); }
