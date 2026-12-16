@@ -41,6 +41,7 @@ jobs:
           MINIFLARE_MODULE="$(node -e "console.log(require.resolve('miniflare', { paths: [process.argv[1]] }))" "$RUNNER_TEMP/fixture-cf/node_modules/wrangler")"
           export MINIFLARE_MODULE
           node scripts/t02-d1/witness.mjs
+          node --test tests/t02-d1/deployed-fault.test.mjs
           node tests/t02/workerd.mjs
           node tests/t02/lineage.mjs
           node tests/t02-d1/scoped-search.mjs
