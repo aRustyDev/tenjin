@@ -99,16 +99,20 @@ try {
   // Lose the first successful reply only after the real Core write. The
   // stock client must replay identical bytes and leave one value per key.
   const seen = new Map();
-  const paths = ['runs/log-parameter','runs/set-tag'].map(s => '/api/2.0/mlflow/' + s);
+  const targets = new Map([
+    ['runs/log-parameter','run_params'], ['runs/set-tag','run_tags'], ['runs/log-metric','run_metrics'],
+  ].map(([route, table]) => ['/api/2.0/mlflow/' + route, table]));
   async function assertCommitted(table) {
-    const rows = await db.prepare(`SELECT value FROM ${table} WHERE run_id=? AND key=?`)
+    const metric = table === 'run_metrics';
+    const fields = metric ? 'value,timestamp,step' : 'value';
+    const rows = await db.prepare(`SELECT ${fields} FROM ${table} WHERE run_id=? AND key=?`)
       .bind(run_id,'lost-reply').all();
-    assert.deepEqual(rows.results,[{value:'accepted'}]);
+    assert.deepEqual(rows.results, [metric ? {value:1.5,timestamp:1000,step:7} : {value:'accepted'}]);
   }
   const server = createServer(async (req, res) => {
     try {
       assert.equal(req.method,'POST');
-      assert.ok(paths.includes(req.url));
+      assert.ok(targets.has(req.url));
       assert.equal(req.headers.authorization,'Bearer '+token);
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
@@ -123,7 +127,7 @@ try {
       const body = await saved.text();
       seen.set(req.url,{raw,count:(previous?.count ?? 0)+1});
       if (!previous) {
-        await assertCommitted(req.url === paths[0] ? 'run_params' : 'run_tags');
+        await assertCommitted(targets.get(req.url));
         return res.destroy();
       }
       res.writeHead(200,{'content-type':'application/json'});
@@ -144,8 +148,15 @@ try {
     const done = once(child,'close');
     child.stdin.end(JSON.stringify({port:server.address().port,token,run_id}));
     assert.equal((await done)[0],0,'stock SDK committed-write recovery failed');
-    assert.deepEqual(paths.map(path => seen.get(path)?.count),[2,2]);
-    for (const table of ['run_params','run_tags']) await assertCommitted(table);
+    for (const [path, table] of targets) {
+      assert.equal(seen.get(path)?.count, 2, path);
+      await assertCommitted(table);
+    }
+    // A distinct sample for the same metric must still enter the history.
+    await call('runs/log-metric',{run_id,key:'lost-reply',value:1.5,timestamp:1001,step:7});
+    const history = await db.prepare('SELECT timestamp FROM run_metrics WHERE run_id=? AND key=? ORDER BY timestamp')
+      .bind(run_id,'lost-reply').all();
+    assert.deepEqual(history.results,[{timestamp:1000},{timestamp:1001}]);
   } finally {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));

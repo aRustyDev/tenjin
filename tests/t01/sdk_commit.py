@@ -14,3 +14,4 @@ uri = f'http://127.0.0.1:{port}'
 client = MlflowClient(tracking_uri=uri, registry_uri=uri)
 client.log_param(fixture['run_id'], 'lost-reply', 'accepted')
 client.set_tag(fixture['run_id'], 'lost-reply', 'accepted')
+client.log_metric(fixture['run_id'], 'lost-reply', 1.5, timestamp=1000, step=7)
