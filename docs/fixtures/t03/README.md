@@ -1,6 +1,6 @@
 # T03 local search preparation
 
-The local Gateway exposes a scoped Registry search. The stock MLflow 3.18 client default and unfiltered calls return currently authorized models. A signed cursor is tied to the caller, filter and page size, and every page rechecks grants. Unsupported filters and sorts return invalid-parameter responses. The default MLflow non-prompt predicate is valid only while model tags are unsupported; add real tag filtering before enabling model tags.
+The local Gateway exposes a scoped Registry search. The stock MLflow 3.18 client default and unfiltered calls return currently authorized models. A signed cursor is tied to the caller, filter and page size, and every page rechecks grants. Search fails closed without a server-held 32-byte hex signing key. Local tests inject an ephemeral synthetic key. Unsupported filters and sorts return invalid-parameter responses. The default MLflow non-prompt predicate is valid only while model tags are unsupported; add real tag filtering before enabling model tags.
 
 `tests/t02-d1/scoped-search.mjs` exercises the stock client, revoked and withdrawn grants, pagination and the concurrent duplicate and outbox protections inherited from T02. Run with the same local Miniflare and Python setup as the T02 fixture. It does not connect remote D1, R2 or webhooks.
 

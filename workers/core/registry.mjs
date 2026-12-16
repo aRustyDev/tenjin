@@ -50,10 +50,10 @@ const acceptedFields = {
   'registered-models/alias': ['name', 'alias', 'version'],
 };
 
-export async function registryRequest(request, db, digest) {
+export async function registryRequest(request, db, digest, cursorKey) {
   const url = new URL(request.url);
   const path = url.pathname.slice(prefix.length);
-  if (path === 'registered-models/search') return searchModels(url, db, digest);
+  if (path === 'registered-models/search') return searchModels(url, db, digest, cursorKey);
   const write = request.method === 'POST';
   let body;
   try {
@@ -136,7 +136,7 @@ export async function registryRequest(request, db, digest) {
 
 // A cursor is bound to the credential and selected query. Current grants are
 // rechecked in the query on every page, including after a grant withdrawal.
-async function searchModels(url, db, digest) {
+async function searchModels(url, db, digest, cursorKey) {
   const params = url.searchParams;
   if (['max_results','page_token','filter'].some(k => params.getAll(k).length > 1)) return invalid();
   // Current local Registry has no model tags, so the stock SDK's default
@@ -146,13 +146,16 @@ async function searchModels(url, db, digest) {
   if (!/^[1-9][0-9]*$/.test(rawLimit) || +rawLimit > 1000) return invalid();
   const limit = +rawLimit;
   const filter = params.get('filter') || '';
-  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(digest), { name:'HMAC', hash:'SHA-256' }, false, ['sign','verify']);
+  if (typeof cursorKey !== 'string' || !/^[0-9a-f]{64}$/.test(cursorKey)) return failure(503,'TEMPORARILY_UNAVAILABLE','Search unavailable');
+  const keyBytes = Uint8Array.from(cursorKey.match(/../g), b => parseInt(b,16));
+  const key = await crypto.subtle.importKey('raw', keyBytes, { name:'HMAC', hash:'SHA-256' }, false, ['sign','verify']);
+  const signed = encoded => new TextEncoder().encode(encoded+'.'+digest);
   let after = '';
   if (params.has('page_token')) {
     try {
       const [encoded, mac, extra] = params.get('page_token').split('.');
       if (!encoded || !mac || extra || encoded.length > 512 || !/^[a-f0-9]{64}$/.test(mac)) return invalid();
-      const valid = await crypto.subtle.verify('HMAC', key, Uint8Array.from(mac.match(/../g), b => parseInt(b,16)), new TextEncoder().encode(encoded));
+      const valid = await crypto.subtle.verify('HMAC', key, Uint8Array.from(mac.match(/../g), b => parseInt(b,16)), signed(encoded));
       const cursor = JSON.parse(atob(encoded));
       if (!valid || cursor.limit !== limit || cursor.filter !== filter || !validName(cursor.after)) return invalid();
       after = cursor.after;
@@ -170,7 +173,7 @@ async function searchModels(url, db, digest) {
     const result = {registered_models:page};
     if (rows.length > limit) {
       const encoded = btoa(JSON.stringify({after:page.at(-1).name,limit,filter}));
-      const mac = await crypto.subtle.sign('HMAC',key,new TextEncoder().encode(encoded));
+      const mac = await crypto.subtle.sign('HMAC',key,signed(encoded));
       result.next_page_token = encoded+'.'+Array.from(new Uint8Array(mac),b=>b.toString(16).padStart(2,'0')).join('');
     }
     return Response.json(result, {headers:{'cache-control':'private, no-store'}});

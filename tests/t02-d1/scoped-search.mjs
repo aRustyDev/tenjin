@@ -6,6 +6,7 @@ import {readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {startBinding} from '../../scripts/t02-d1/binding.mjs';
 import {install, prepareFixture, revoke, verifyRevoked} from '../../scripts/t02-d1/credentials.mjs';
+import {registryRequest} from '../../workers/core/registry.mjs';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const read = path => readFileSync(root + '/' + path,'utf8');
@@ -13,7 +14,8 @@ const python = process.env.PYTHON || 'python3';
 const env = {PATH:process.env.PATH, NO_PROXY:'127.0.0.1', MLFLOW_HTTP_REQUEST_MAX_RETRIES:'0',
   MLFLOW_ENABLE_TELEMETRY:'false', MLFLOW_DISABLE_AGENT_HINT:'1'};
 // Never take a target, mode or credential from the caller.
-const binding = await startBinding({mode:'local'});
+const cursorKey = Array.from(crypto.getRandomValues(new Uint8Array(32)), b=>b.toString(16).padStart(2,'0')).join('');
+const binding = await startBinding({mode:'local',cursorKey});
 try {
   const {db, gateway, url} = binding;
   const manifest = JSON.parse(read('scripts/t02-d1/manifest.json'));
@@ -126,6 +128,9 @@ try {
   const token2 = 'another-local-fixture-token';
   const digest2 = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token2))),b=>b.toString(16).padStart(2,'0')).join('');
   await db.prepare("INSERT INTO credentials VALUES ('second',?,0,unixepoch()+300)").bind(digest2).run();
+  const token3 = 'third-local-fixture-token';
+  const digest3 = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token3))),b=>b.toString(16).padStart(2,'0')).join('');
+  await db.prepare("INSERT INTO credentials VALUES ('third',?,0,unixepoch()+300)").bind(digest3).run();
   for (const model of ['page-a','page-b']) {
     await db.prepare('INSERT INTO registered_models(name,created_at,actor_id) VALUES (?,1,?)').bind(model,'second').run();
     await db.prepare("INSERT INTO model_permissions VALUES ('second',?,'read')").bind(model).run();
@@ -136,8 +141,17 @@ try {
   assert.ok(first.next_page_token);
   const query = 'max_results=1&page_token='+encodeURIComponent(first.next_page_token);
   assert.deepEqual((await (await search(token2,query)).json()).registered_models.map(m=>m.name),['page-b']);
-  assert.equal((await search(fixture.token,query)).status,400);
+  assert.equal((await search(token3,query)).status,400);
   assert.equal((await search(token2,'max_results=2&page_token='+encodeURIComponent(first.next_page_token))).status,400);
+  const [encoded, signature] = first.next_page_token.split('.');
+  const changed = btoa(JSON.stringify({after:'page-z',limit:1,filter:''}))+'.'+signature;
+  assert.equal((await search(token2,'max_results=1&page_token='+encodeURIComponent(changed))).status,400);
+  const attackerKey = await crypto.subtle.importKey('raw',new TextEncoder().encode(digest2),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+  const forgedBytes = await crypto.subtle.sign('HMAC',attackerKey,new TextEncoder().encode(encoded+'.'+digest2));
+  const forged = encoded+'.'+Array.from(new Uint8Array(forgedBytes),b=>b.toString(16).padStart(2,'0')).join('');
+  assert.equal((await search(token2,'max_results=1&page_token='+encodeURIComponent(forged))).status,400);
+  const noKey = await registryRequest(new Request('http://localhost/api/2.0/mlflow/registered-models/search'),db,digest2);
+  assert.equal(noKey.status,503);
   await db.prepare("DELETE FROM model_permissions WHERE credential_id='second' AND name='page-b'").run();
   assert.deepEqual((await (await search(token2,query)).json()).registered_models,[]);
   assert.equal((await search(token2,'filter=unsupported')).status,400);

@@ -43,7 +43,7 @@ export default {
       catch { return json(503, 'TEMPORARILY_UNAVAILABLE', 'Artifact service unavailable'); }
     }
     if (registryRoutes.has(`${request.method} ${url.pathname}`)) {
-      return registryRequest(request, env.DB, digest);
+      return registryRequest(request, env.DB, digest, env.SEARCH_CURSOR_KEY);
     }
     const now = Math.floor(Date.now() / 1000);
     if (trackingRoutes.has(`${request.method} ${url.pathname}`) || (request.method === 'GET' && /^\/api\/2\.0\/mlflow\/logged-models\/[A-Za-z0-9_-]{1,128}$/.test(url.pathname))) {
