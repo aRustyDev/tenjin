@@ -46,7 +46,8 @@ const mf = new Miniflare({host:'127.0.0.1', workers:[
 ]});
 try {
   const db = await mf.getD1Database('DB','core');
-  for (const path of ['schema','tracking','artifacts','registry','migrations/0004_local_transactions']) {
+  for (const path of ['schema','tracking','artifacts','registry',
+    'migrations/0004_local_transactions','migrations/0005_lineage']) {
     const sql = read('workers/core/' + path + '.sql').replace(/^--.*$/gm,'');
     for (const stmt of sql.match(/\s*CREATE TRIGGER[\s\S]*?\nEND;|[^;]+;/g) || []) {
       if (stmt.trim()) await db.prepare(stmt).run();
@@ -93,19 +94,25 @@ try {
     assert.equal((await db.prepare('SELECT count(*) AS n FROM '+table).first()).n,1);
   }
   assert.equal(evidence.flatMap(row=>row.comparedErrors).length,3);
-  // Check the documented compatibility gap explicitly, so a failure never
-  // masquerades as successful model linkage. The stock upstream accepts the URI.
+  // The lineage handler distinguishes an unknown model from a conflicting ID.
+  // The T02 SDK fixture separately exercises a valid, allocated model.
   await db.prepare("INSERT INTO model_permissions VALUES ('fixture','model','write')").run();
   await call('registered-models/create',{name:'model'});
   const createPath = '/api/2.0/mlflow/model-versions/create';
-  const model = await api.fetch(new Request('http://localhost'+createPath, {
-    method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},
-    body:JSON.stringify({name:'model',run_id,source:'models:/m-fixture',model_id:'m-fixture'}),
-  }));
-  assert.equal(model.status,400);
-  assert.equal((await model.json()).error_code,'INVALID_PARAMETER_VALUE');
-  assert.equal((await db.prepare('SELECT count(*) AS n FROM model_versions').first()).n,0);
-  evidence.find(row=>row.path===createPath).modelUri = 'rejected-before-version-allocation';
+  async function rejectVersion(model_id, status, code) {
+    const response = await api.fetch(new Request('http://localhost'+createPath, {
+      method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},
+      body:JSON.stringify({name:'model',run_id,source:'models:/m-fixture',model_id}),
+    }));
+    assert.equal(response.status,status);
+    assert.equal((await response.json()).error_code,code);
+    assert.equal((await db.prepare('SELECT count(*) AS n FROM model_versions').first()).n,0);
+    return status;
+  }
+  evidence.find(row=>row.path===createPath).modelUri = {
+    missing:await rejectVersion('m-fixture',404,'RESOURCE_DOES_NOT_EXIST'),
+    mismatched:await rejectVersion('m-other',400,'INVALID_PARAMETER_VALUE'),
+  };
   assert.ok(JSON.parse(read('docs/fixtures/t01/lineage.json')).registry_version.model_link_passed);
   console.log(JSON.stringify(evidence,null,2));
 } finally {
