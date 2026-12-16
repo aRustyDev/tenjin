@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
+import {spawn} from 'node:child_process';
 import {startBinding} from '../../scripts/t02-d1/binding.mjs';
 import ui from '../../workers/ui/local-search.mjs';
 
@@ -25,6 +26,8 @@ try {
     }
   }
   for (const action of ['read','write']) await db.prepare('INSERT INTO permissions VALUES (?,?,?)').bind('a','a',action).run();
+  const child=spawn(process.env.PYTHON || 'python3',[root+'/tests/t03/sdk-search.py'],{stdio:'inherit',env:{PATH:process.env.PATH,TENJIN_URL:binding.url,MLFLOW_TRACKING_TOKEN:token,MLFLOW_DISABLE_AGENT_HINT:'1',MLFLOW_HTTP_REQUEST_MAX_RETRIES:'0'}});
+  assert.equal(await new Promise((resolve,reject)=>{child.on('error',reject);child.on('exit',resolve);}),0);
   const core=await binding.gateway; // gateway deliberately does not expose the private Browser route
   assert.equal((await core.fetch(new Request('http://localhost/internal/browser/runs/search',{headers:{authorization:'Bearer '+token}}))).status,404);
   // Use the actual Core Worker through its private binding.
@@ -37,12 +40,21 @@ try {
   const otherToken='other-synthetic-browser-token-123';
   const otherDigest=Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(otherToken))).toString('hex');
   await db.prepare("INSERT INTO credentials VALUES ('other',?,0,unixepoch()+300)").bind(otherDigest).run();
+  const sdkSearch=(bearer,body)=>binding.gateway.fetch(new Request('http://localhost/api/2.0/mlflow/runs/search',{method:'POST',headers:{authorization:'Bearer '+bearer,'content-type':'application/json'},body:JSON.stringify(body)}));
+  const sdkBody={experiment_ids:['a','b'],filter:"tags.region = 'north'",max_results:1};
+  const sdkFirst=await (await sdkSearch(token,sdkBody)).json();
+  assert.deepEqual(sdkFirst.runs.map(r=>r.info.run_id),['a1']);
+  assert.equal((await sdkSearch(otherToken,{...sdkBody,page_token:sdkFirst.next_page_token})).status,400);
+  assert.equal((await sdkSearch(token,{...sdkBody,filter:"tags.region = 'south'",page_token:sdkFirst.next_page_token})).status,400);
+  assert.equal((await sdkSearch(token,{...sdkBody,order_by:['attributes.start_time ASC']})).status,400);
   assert.equal((await binding.core.fetch(new Request('http://core.local/internal/browser/runs/search?q=north&tag_key=region&tag_value=north&limit=1&cursor='+encodeURIComponent(cursor),{headers:{authorization:'Bearer '+otherToken}}))).status,400);
   response=await doSearch('q=north&tag_key=region&tag_value=north&limit=1&cursor='+encodeURIComponent(cursor));
   assert.deepEqual((await response.json()).runs.map(r=>r.run_id),['a2']);
   assert.equal((await doSearch('q=north&limit=2&cursor='+encodeURIComponent(cursor))).status,400);
   assert.equal((await doSearch('q=north&tag_key=region&tag_value=north&limit=1&cursor='+encodeURIComponent(cursor.slice(0,-1)+(cursor.endsWith('0')?'1':'0')))).status,400);
   await db.prepare("DELETE FROM permissions WHERE credential_id='a' AND experiment_id='a' AND action='read'").run();
+  const afterRevoke=await (await sdkSearch(token,{...sdkBody,page_token:sdkFirst.next_page_token})).json();
+  assert.deepEqual(afterRevoke.runs,[]);
   data=await (await doSearch('q=north')).json();assert.equal(data.total,0);assert.deepEqual(data.suggestions,[]);
   await db.prepare("INSERT INTO permissions VALUES ('a','a','read')").run();
   const gateway=binding.gateway;

@@ -2,7 +2,7 @@ const prefix = '/api/2.0/mlflow/';
 export const trackingRoutes = new Set([
   'POST experiments/create', 'POST runs/create', 'POST runs/log-parameter',
   'POST runs/log-inputs', 'POST runs/outputs', 'POST logged-models',
-  'POST runs/log-metric', 'POST runs/set-tag', 'GET runs/get', 'GET experiments/get-by-name',
+  'POST runs/log-metric', 'POST runs/set-tag', 'POST runs/search', 'GET runs/get', 'GET experiments/get-by-name',
 ].map(route => route.replace(' ', ` ${prefix}`)));
 const error = (status, error_code, message) => Response.json({ error_code, message }, { status });
 const denied = () => error(403, 'PERMISSION_DENIED', 'Permission denied');
@@ -83,7 +83,52 @@ async function runResponse(db, run, digest, now) {
     artifact_uri:`mlflow-artifacts:/experiments/${run.experiment_id}/runs/${run.run_id}/artifacts`}, data:{params,tags,metrics}};
 }
 
-export async function handleTracking(request, db, digest, now) {
+// Bounded SDK subset. Reject unimplemented grammar rather than widening a
+// caller's search. Cursors are authenticated and re-check current grants.
+async function sdkRunSearch(payload, db, digest, cursorKey, now) {
+  if (Object.keys(payload).some(k=>!['experiment_ids','filter','run_view_type','max_results','order_by','page_token'].includes(k))) return invalid();
+  const ids=payload.experiment_ids, limit=Number(payload.max_results ?? 1000);
+  const filter=payload.filter ?? '', order=payload.order_by ?? [], token=payload.page_token ?? '';
+  if (!Array.isArray(ids) || !ids.length || ids.length>100 || ids.some(id=>!goodId(id)) || new Set(ids).size!==ids.length ||
+      !Number.isSafeInteger(limit) || limit<1 || limit>1000 || typeof filter!=='string' || typeof token!=='string' ||
+      !Array.isArray(order) || (order.length && (order.length!==1 || !/^attributes\.start_time\s+DESC$/i.test(order[0]))) ||
+      ![undefined,'ACTIVE_ONLY',1].includes(payload.run_view_type)) return invalid();
+  const tag=filter ? /^tags\.([A-Za-z0-9_.-]{1,250})\s*=\s*'([^'\\]{0,1000})'$/.exec(filter) : null;
+  if (filter && !tag) return invalid();
+  if (typeof cursorKey!=='string' || !/^[0-9a-f]{64}$/.test(cursorKey)) return error(503,'TEMPORARILY_UNAVAILABLE','Search unavailable');
+  const key=await crypto.subtle.importKey('raw',Uint8Array.from(cursorKey.match(/../g),b=>parseInt(b,16)),{name:'HMAC',hash:'SHA-256'},false,['sign','verify']);
+  const query=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([ids,limit,filter,order])))),b=>b.toString(16).padStart(2,'0')).join('');
+  const signed=s=>new TextEncoder().encode(s+'.'+digest);
+  let afterTime=null, afterId='';
+  if (token) {
+    try {
+      const [encoded,mac,extra]=token.split('.');
+      if (!encoded || encoded.length>4096 || !/^[a-f0-9]{64}$/.test(mac||'') || extra || !await crypto.subtle.verify('HMAC',key,Uint8Array.from(mac.match(/../g),b=>parseInt(b,16)),signed(encoded))) return invalid();
+      const cursor=JSON.parse(atob(encoded));
+      if (cursor.query!==query || !Number.isSafeInteger(cursor.time) || !goodId(cursor.id)) return invalid();
+      afterTime=cursor.time; afterId=cursor.id;
+    } catch {return invalid();}
+  }
+  if (!await db.prepare('SELECT 1 FROM credentials WHERE digest=? AND revoked=0 AND expires_at>unixepoch()').bind(digest).first()) return denied();
+  const rows=(await db.prepare(`SELECT r.* FROM runs r WHERE r.experiment_id IN (SELECT value FROM json_each(?))
+    AND EXISTS (SELECT 1 FROM credentials c JOIN permissions p ON p.credential_id=c.id WHERE c.digest=? AND c.revoked=0 AND c.expires_at>unixepoch() AND p.experiment_id=r.experiment_id AND p.action='read')
+    AND (? IS NULL OR EXISTS (SELECT 1 FROM run_tags t WHERE t.run_id=r.run_id AND t.key=? AND t.value=?))
+    AND (? IS NULL OR r.start_time<? OR (r.start_time=? AND r.run_id>?)) ORDER BY r.start_time DESC,r.run_id ASC LIMIT ?`)
+    .bind(JSON.stringify(ids),digest,tag?.[1] ?? null,tag?.[1] ?? null,tag?.[2] ?? null,afterTime,afterTime,afterTime,afterId,limit+1).all()).results;
+  const page=rows.slice(0,limit), runs=[];
+  for (const row of page) {
+    const run=await runResponse(db,row,digest,Math.floor(Date.now()/1000));
+    if (!await db.prepare(`SELECT 1 WHERE ${runScope}`).bind(row.run_id,digest,Math.floor(Date.now()/1000),'read').first()) return denied();
+    runs.push(run);
+  }
+  const result={runs};
+  if(rows.length>limit){const last=page.at(-1),encoded=btoa(JSON.stringify({query,time:last.start_time,id:last.run_id}));
+    const mac=await crypto.subtle.sign('HMAC',key,signed(encoded));
+    result.next_page_token=encoded+'.'+Array.from(new Uint8Array(mac),b=>b.toString(16).padStart(2,'0')).join('');}
+  return Response.json(result,{headers:{'cache-control':'private, no-store'}});
+}
+
+export async function handleTracking(request, db, digest, now, cursorKey) {
   const url = new URL(request.url);
   const path = url.pathname.slice(prefix.length);
   let payload = {};
@@ -105,6 +150,7 @@ export async function handleTracking(request, db, digest, now) {
     } catch { return invalid(); }
   }
   try {
+    if (path === 'runs/search') return await sdkRunSearch(payload,db,digest,cursorKey,now);
     if (path === 'logged-models' || path.startsWith('logged-models/')) {
       if (request.method === 'POST') {
         if (!goodId(payload.experiment_id) || !goodId(payload.source_run_id) || !goodText(payload.name,250) || payload.tags?.length || payload.params?.length || payload.model_type) return invalid();
