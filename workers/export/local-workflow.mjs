@@ -91,3 +91,36 @@ export async function downloadExport(jobId, actor, {state, reader, objects}) {
   }
   return parts;
 }
+
+// Preflight the entire manifest before making bytes available, then recheck
+// authority and object integrity on each pull. The caller owns the response.
+export async function streamExport(jobId, actor, {state, reader, objects}) {
+  const job = await state.get(jobId);
+  if (!job || job.status !== 'ready') throw Error('export unavailable');
+  await reader.authorize(job, actor);
+  const manifest = JSON.parse(new TextDecoder().decode(await verify(objects, job.manifest)));
+  if (manifest.jobId !== jobId || manifest.version !== 1 || !Array.isArray(manifest.chunks)) throw Error('invalid manifest');
+  for (const item of manifest.chunks) await verify(objects, item);
+  await reader.authorize(job, actor);
+  let index = 0, emitted = false, opened = false;
+  return new ReadableStream({
+    async pull(controller) {
+      try {
+        await reader.authorize(job, actor);
+        if (!opened) { opened = true; controller.enqueue(encoder.encode('[')); return; }
+        while (index < manifest.chunks.length) {
+          const bytes = await verify(objects, manifest.chunks[index++]);
+          const envelope = JSON.parse(new TextDecoder().decode(bytes));
+          if (!Array.isArray(envelope.rows)) throw Error('invalid chunk');
+          if (!envelope.rows.length) continue;
+          const part = JSON.stringify(envelope.rows).slice(1,-1);
+          controller.enqueue(encoder.encode((emitted ? ',' : '') + part));
+          emitted = true;
+          return;
+        }
+        controller.enqueue(encoder.encode(']'));
+        controller.close();
+      } catch (error) { controller.error(error); }
+    },
+  }, {highWaterMark:0});
+}

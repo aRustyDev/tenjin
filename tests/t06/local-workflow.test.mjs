@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {runExport, downloadExport} from '../../workers/export/local-workflow.mjs';
+import {runExport, downloadExport, streamExport} from '../../workers/export/local-workflow.mjs';
 import {localJobs} from './state-fixture.mjs';
 
 function fixture() {
@@ -86,6 +86,29 @@ test('corruption after ready blocks download', async () => {
   await runExport('job-1', f);
   f.records.set('job-1/attempts/1/chunks/0', new TextEncoder().encode('changed'));
   await assert.rejects(downloadExport('job-1', 'owner', f), /object verification failed/);
+});
+
+test('stream returns one complete JSON array and rejects a denied reader', async () => {
+  const f = fixture();
+  await runExport('job-1', f);
+  const stream = await streamExport('job-1', 'owner', f);
+  assert.deepEqual(await new Response(stream).json(),[{id:1},{id:2},{id:3}]);
+  await assert.rejects(streamExport('job-1','other',f),/denied/);
+});
+
+test('stream stops on revocation between chunks and rejects preexisting corruption', async () => {
+  const f = fixture();
+  await runExport('job-1', f);
+  const stream = await streamExport('job-1','owner',f);
+  const input = stream.getReader();
+  assert.equal(new TextDecoder().decode((await input.read()).value),'[');
+  assert.match(new TextDecoder().decode((await input.read()).value),/"id":1/);
+  f.revoke();
+  await assert.rejects(input.read(),/denied/);
+  const g = fixture();
+  await runExport('job-1',g);
+  g.records.set('job-1/attempts/1/chunks/1',new TextEncoder().encode('changed'));
+  await assert.rejects(streamExport('job-1','owner',g),/object verification failed/);
 });
 
 test('corruption at the ready boundary blocks publication', async () => {

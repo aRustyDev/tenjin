@@ -4,7 +4,7 @@ import {readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {runExport, downloadExport} from '../../workers/export/local-workflow.mjs';
+import {runExport, downloadExport, streamExport} from '../../workers/export/local-workflow.mjs';
 import {r2Objects} from '../../workers/export/r2-objects.mjs';
 import {exportState} from '../../workers/core/export-state.mjs';
 
@@ -58,6 +58,8 @@ try {
   assert.equal(calls,2);
   const restored=await downloadExport(nextJob.id,'owner',{state:ledger,reader,objects});
   assert.deepEqual(JSON.parse(new TextDecoder().decode(restored[0])),[{id:7}]);
+  assert.deepEqual(await new Response(await streamExport(nextJob.id,'owner',{state:ledger,reader,objects})).json(),[{id:7},{id:2}]);
+  await assert.rejects(streamExport(nextJob.id,'other',{state:ledger,reader,objects}),/denied/);
   assert.equal((await ledger.getChunk(nextJob.id,0)).fence,old.fence);
   console.log('PASS local D1 and R2 persist atomic chunks and job state across runtime restart and reject overwrite');
 } finally {
