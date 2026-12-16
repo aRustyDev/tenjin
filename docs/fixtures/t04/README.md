@@ -43,8 +43,11 @@ evidence remain open. The profiles test uses
 synthetic local storage, and the SDK test uses the legacy local binding.
 
 The migration enables external Registry references for S3, Azure Blob and
-Hugging Face. Authorized registrations require a source run and retain allowed
-provider revisions. References with credentials or unrelated query parameters
+Hugging Face. Authorized registrations require a source run. Query parameters, including
+provider revisions, are rejected because the pinned S3 and Azure clients drop
+them during retrieval. A caller-supplied revision embedded in a Hugging Face
+path is retained as part of the opaque URI, without claiming it is a verified
+immutable revision. References with credentials or unrelated query parameters
 are rejected. The server returns the reference for client-side resolution and
 never fetches it. Run `node --test tests/t04/external-registry.test.mjs` for
 allowed and denied cases.
@@ -55,3 +58,7 @@ while one of its generations has a purge claim. The same test exercises both
 orders. There is deliberately no public purge endpoint or provider deletion in
 this slice. Exact-generation deletion, reconciliation of uncertain outcomes,
 and authorization for a maintenance operator remain open.
+
+The pinned SDK has no built-in `hf://` artifact repository. HTTPS references
+use its generic HTTP repository. Hugging Face paths therefore need separate
+client/provider qualification before making an SDK compatibility claim.

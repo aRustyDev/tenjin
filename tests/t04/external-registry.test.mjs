@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { registryRequest } from '../../workers/core/registry.mjs';
 
-test('authorized external references retain revision without a managed pin', async () => {
+test('authorized external references reject query revisions and need no managed pin', async () => {
   const sql = new DatabaseSync(':memory:');
   sql.exec('PRAGMA foreign_keys=ON');
   for (const file of ['schema.sql','tracking.sql','artifacts.sql','registry.sql','migrations/0004_local_transactions.sql','migrations/0005_lineage.sql','migrations/0006_storage_profiles.sql'])
@@ -20,13 +20,18 @@ test('authorized external references retain revision without a managed pin', asy
   const call = (path, body) => registryRequest(new Request('http://core/api/2.0/mlflow/' + path, body ? {method:'POST',body:JSON.stringify(body)} : {}), db,'digest');
   try {
     assert.equal((await call('registered-models/create',{name:'m'})).status,200);
-    const sources = [ 's3://bucket/path/model?versionId=v123', 'https://acct.blob.core.windows.net/container/model?versionId=v1', 'hf://models/owner/model/revision', 'abfss://container@acct.dfs.core.windows.net/model', 'wasbs://container@acct.blob.core.windows.net/model', 'https://huggingface.co/owner/model/resolve/main/file' ];
+    const sources = [ 's3://bucket/path/model', 'https://acct.blob.core.windows.net/container/model', 'hf://models/owner/model/revision', 'abfss://container@acct.dfs.core.windows.net/model', 'wasbs://container@acct.blob.core.windows.net/model', 'https://huggingface.co/owner/model/resolve/main/file' ];
     for (const source of sources) {
       const response = await call('model-versions/create',{name:'m',run_id:'r',source});
       assert.equal(response.status,200,source);
       const version = (await response.json()).model_version.version;
       const downloaded = await call('model-versions/get-download-uri?name=m&version='+version);
       assert.equal((await downloaded.json()).artifact_uri,source);
+    }
+    for (const source of ['s3://bucket/path/model?versionId=v123','wasbs://container@acct.blob.core.windows.net/model?versionId=v1','https://huggingface.co/owner/model?revision=main']) {
+      const response = await call('model-versions/create',{name:'m',run_id:'r',source});
+      assert.equal(response.status,400);
+      assert.match((await response.json()).message,/provider revisions/);
     }
     assert.equal(sql.prepare('SELECT count(*) n FROM model_version_files').get().n,0);
     const prior = sql.prepare('SELECT count(*) n FROM model_versions').get().n;

@@ -51,8 +51,8 @@ function externalSource(value) {
     const isProvider = ['s3', 'az', 'hf'].includes(scheme) || azureFs ||
       (scheme === 'https' && (uri.hostname === 'huggingface.co' || uri.hostname.endsWith('.blob.core.windows.net')));
     if (!isProvider || uri.port) return null;
-    const entries = [...uri.searchParams];
-    if (entries.length > 1 || entries.some(([key, version]) => !['versionId', 'revision'].includes(key) || !/^[A-Za-z0-9._~:-]{1,256}$/.test(version))) return null;
+    // The pinned S3 and Azure clients ignore query versions when reading bytes.
+    if (uri.search) return null;
     return value;
   } catch { return null; }
 }
@@ -110,6 +110,9 @@ export async function registryRequest(request, db, digest, cursorKey) {
         const model = await db.prepare(`SELECT lm.* FROM logged_models lm JOIN runs r ON r.run_id=lm.source_run_id WHERE lm.model_id=? AND ${sourceScope}`).bind(body.model_id,digest).first();
         if (!model || !source || source.run !== model.source_run_id || source.directory !== model.directory) return invalid();
         modelId = body.model_id;
+      }
+      if (!source && !modelId && typeof body.source === 'string' && body.source.includes('?')) {
+        return failure(400, 'INVALID_PARAMETER_VALUE', 'External source query parameters, including provider revisions, are unsupported by the pinned client');
       }
       const external = !source && !modelId && externalSource(body.source);
       if (external) {
