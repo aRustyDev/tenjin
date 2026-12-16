@@ -46,7 +46,7 @@ function versionResponse(row) {
 
 const acceptedFields = {
   'registered-models/create': ['name'],
-  'model-versions/create': ['name', 'source', 'run_id'],
+  'model-versions/create': ['name', 'source', 'run_id', 'model_id'],
   'registered-models/alias': ['name', 'alias', 'version'],
 };
 
@@ -76,14 +76,28 @@ export async function registryRequest(request, db, digest) {
     }
 
     if (path === 'model-versions/create') {
-      const source = managedSource(body.source);
+      let source = managedSource(body.source);
+      let modelId = null;
+      if (typeof body.source === 'string' && body.source.startsWith('models:/')) {
+        modelId = body.source.slice('models:/'.length);
+        if (!/^[A-Za-z0-9_-]{1,128}$/.test(modelId) || (body.model_id && body.model_id !== modelId)) return invalid();
+        const model = await db.prepare(`SELECT lm.* FROM logged_models lm JOIN runs r ON r.run_id=lm.source_run_id WHERE lm.model_id=? AND ${sourceScope}`).bind(modelId,digest).first();
+        if (!model) return missing();
+        source = {run:model.source_run_id,experiment:model.experiment_id,directory:model.directory};
+      } else if (body.model_id) {
+        if (!/^[A-Za-z0-9_-]{1,128}$/.test(body.model_id)) return invalid();
+        const model = await db.prepare(`SELECT lm.* FROM logged_models lm JOIN runs r ON r.run_id=lm.source_run_id WHERE lm.model_id=? AND ${sourceScope}`).bind(body.model_id,digest).first();
+        if (!model || !source || source.run !== model.source_run_id || source.directory !== model.directory) return invalid();
+        modelId = body.model_id;
+      }
       if (!source || (body.run_id !== undefined && body.run_id !== source.run)) return invalid();
-      const row = await db.prepare(`INSERT INTO model_versions(name, version, run_id, source, directory, created_at, actor_id)
-        SELECT m.name, (SELECT coalesce(max(version),0)+1 FROM model_versions WHERE name=m.name), r.run_id, ?, ?, ?, (SELECT id FROM credentials WHERE digest=?)
+      const row = await db.prepare(`INSERT INTO model_versions(name, version, run_id, source, directory, created_at, actor_id${modelId ? ', model_id' : ''})
+        SELECT m.name, (SELECT coalesce(max(version),0)+1 FROM model_versions WHERE name=m.name), r.run_id, ?, ?, ?, (SELECT id FROM credentials WHERE digest=?)${modelId ? ', ?' : ''}
         FROM registered_models m JOIN runs r ON r.run_id=?
         WHERE m.name=? AND r.experiment_id=coalesce(?,r.experiment_id) AND ${modelScope} AND ${sourceScope}
-        RETURNING *`).bind(body.source, source.directory, Date.now(), digest, source.run, name,
-          source.experiment ?? null, ...scope, digest).first();
+          ${modelId ? 'AND EXISTS (SELECT 1 FROM logged_models lm WHERE lm.model_id=? AND lm.source_run_id=r.run_id AND lm.directory=?)' : ''}
+        RETURNING *`).bind(body.source, source.directory, Date.now(), digest, ...(modelId ? [modelId] : []), source.run, name,
+          source.experiment ?? null, ...scope, digest, ...(modelId ? [modelId,source.directory] : [])).first();
       return row ? versionResponse(row) : missing();
     }
 
