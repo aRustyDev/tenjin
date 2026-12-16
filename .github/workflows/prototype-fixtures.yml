@@ -49,6 +49,7 @@ jobs:
           node tests/t04/sdk-abort.mjs
           node tests/t05/durable-state.mjs
           node tests/t06/r2-restart.mjs
+          node tests/t06/workflow-runtime.mjs
       - name: Run prototype fixtures
         env:
           CHROME: /usr/bin/google-chrome
