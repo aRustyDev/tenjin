@@ -41,9 +41,12 @@ export async function markDispatched(db, id) {
   assertId(id);
   await db.prepare('UPDATE hook_receipts SET dispatch=1 WHERE delivery_id=?').bind(id).run();
 }
-export async function deadLetter(db, id) {
+// Only the live claimant may record exhaustion for its own attempt. A delayed
+// DLQ notification without its current fence is insufficient evidence.
+export async function deadLetter(db, id, fence, now) {
   assertId(id);
+  if (!Number.isSafeInteger(fence) || fence < 1 || !Number.isSafeInteger(now)) throw new TypeError('invalid dead-letter claim');
   const row = await db.prepare(`UPDATE hook_receipts SET outcome='exhausted', lease_until=0
-    WHERE delivery_id=? AND outcome='pending' AND lease_until=0 RETURNING outcome`).bind(id).first();
+    WHERE delivery_id=? AND outcome='pending' AND fence=? AND lease_until>? RETURNING outcome`).bind(id,fence,now).first();
   return row !== null;
 }

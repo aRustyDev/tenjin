@@ -1,5 +1,7 @@
 # Tenjin T05 local webhook fixture preparation
 
+The private D1 dead-letter primitive requires an active, unexpired claim fence for the affected attempt. A stale notification, a released claim, or a terminal success cannot mark an obligation exhausted. This is local fencing evidence. A production DLQ consumer must independently establish that the current attempt actually reached its configured exhaustion condition.
+
 The receiver fixture binds two independent listeners on `127.0.0.1` and keeps each receiver's POST attempts distinct from deduplicated effects. Its scripted responses support success, rejection, recording an effect before dropping the acknowledgment, and a bounded timeout after the effect. `receiver_pair` stops and closes both listeners on exit. The fixture holds synthetic data in memory and does not provision hosted resources.
 
 Run the self-test from the repository root with `python3.12 -m unittest discover -s fixtures/t05 -v`. Compare P01's captured upstream records with `python3.12 fixtures/t05/compare_oracle.py /path/to/webhooks.json --secret tenjin-p01-fixture-secret`. The comparator checks the retained UTF-8 bytes, payload fields, MLflow ID and timestamp headers, HMAC and unsigned case. The secret is a public synthetic fixture value.
