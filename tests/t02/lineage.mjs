@@ -41,8 +41,11 @@ try {
  response=await call('runs/outputs',{run_id:'run',models:[{model_id:seed,step:1},{model_id:'missing',step:1}]});
  assert.equal(response.status,400);
  assert.equal((await db.prepare('SELECT count(*) n FROM run_model_outputs').first()).n,1);
- await db.prepare("UPDATE credentials SET revoked=1 WHERE id='fixture'").run();
+ await db.prepare("UPDATE credentials SET expires_at=unixepoch()-1 WHERE id='fixture'").run();
+ response=await call('runs/outputs',{run_id:'run',models:[{model_id:seed,step:2}]});
+ assert.equal(response.status,403);
+ await db.prepare("UPDATE credentials SET expires_at=unixepoch()+300,revoked=1 WHERE id='fixture'").run();
  response=await call('runs/log-inputs',{run_id:'run',datasets:[{dataset:{name:'other',digest:'other'}}]});
  assert.equal(response.status,403);
- console.log('PASS mismatch, transactional batch rejection, and revoked credential');
+ console.log('PASS mismatch, transactional batch rejection, expired and revoked credentials');
 } finally {await mf.dispose()}
