@@ -8,13 +8,20 @@ import {join} from 'node:path';
 
 export async function browserDownload(base, expected) {
   const profile=await mkdtemp(join(tmpdir(),'tenjin-joined-browser-'));
-  let child,ws;
+  let child,ws,childClosed,spawnError;
   const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   try {
   const browser=process.env.CHROME || '/Applications/Google Chrome Dev.app/Contents/MacOS/Google Chrome Dev';
   child=spawn(browser,['--headless','--disable-gpu','--no-sandbox','--disable-background-networking','--remote-debugging-port=0',`--user-data-dir=${profile}`,'about:blank'],{stdio:'ignore'});
+  child.on('error', error => { spawnError=error; });
+  childClosed=new Promise(resolve=>child.once('close',resolve));
   const active=join(profile,'DevToolsActivePort');
-  for(let i=0;i<100 && !existsSync(active);i++) await sleep(100);
+  for(let i=0;i<100 && !existsSync(active);i++) {
+    if(spawnError) throw spawnError;
+    if(child.exitCode !== null || child.signalCode !== null) throw new Error('Chrome exited before opening DevTools');
+    await sleep(100);
+  }
+  if(spawnError) throw spawnError;
   const [port,browserPath]=(await readFile(active,'utf8')).trim().split('\n');
   ws=new WebSocket(`ws://127.0.0.1:${port}${browserPath}`);await new Promise((resolve,reject)=>{ws.addEventListener('open',resolve,{once:true});ws.addEventListener('error',reject,{once:true});});
   let next=0;const pending=new Map(),events=[];
@@ -36,7 +43,10 @@ export async function browserDownload(base, expected) {
   assert.equal(createHash('sha256').update(downloaded).digest('hex'),createHash('sha256').update(expected).digest('hex'));
   } finally {
     if(ws) ws.close();
-    if(child && child.exitCode === null) { child.kill('SIGTERM'); await new Promise(resolve=>child.once('exit',resolve)); }
+    if(child) {
+      if(!spawnError && child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+      await childClosed;
+    }
     await rm(profile,{recursive:true,force:true});
   }
 }
