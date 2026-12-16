@@ -26,8 +26,9 @@ const open = async () => {
 };
 try {
   let {objects, ledger, db} = await open();
+  await db.prepare('CREATE TABLE runs(run_id TEXT PRIMARY KEY)').run();
   const schema=await readFile(new URL('../../workers/core/migrations/0008_export_jobs.sql',import.meta.url),'utf8');
-  await db.batch(schema.split(';').map(s=>s.trim()).filter(Boolean).map(s=>db.prepare(s)));
+  await db.batch(schema.match(/\s*(?:CREATE TRIGGER\b[\s\S]*?\bEND|[^;]+);/g).map(s=>db.prepare(s)));
   job = await ledger.admit({principal:'owner',requestId:'req',bounds:{upper:2},fields:['id'],maxPages:3});
   const acquired = await ledger.claim(job.id,'worker',100,100);
   const claim = {owner:'worker', fence:acquired.fence};

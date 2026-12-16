@@ -19,6 +19,7 @@ test('durable admission deduplicates and stale claims cannot publish', async () 
   let db;
   try {
     db=new DatabaseSync(join(dir,'fixture.sqlite'));
+    db.exec('CREATE TABLE runs(run_id TEXT PRIMARY KEY)');
     db.exec(readFileSync(new URL('../../workers/core/migrations/0008_export_jobs.sql',import.meta.url),'utf8'));
     let state=exportState(adapter(db));
     const input={principal:'owner',requestId:'req',bounds:{upper:3},fields:['id'],maxPages:4};
@@ -47,6 +48,7 @@ test('durable admission deduplicates and stale claims cannot publish', async () 
 test('old claimant cannot publish or contaminate the new claimant after source change', async () => {
   const sqlite=new DatabaseSync(':memory:');
   try {
+    sqlite.exec('CREATE TABLE runs(run_id TEXT PRIMARY KEY)');
     sqlite.exec(readFileSync(new URL('../../workers/core/migrations/0008_export_jobs.sql',import.meta.url),'utf8'));
     const state=exportState(adapter(sqlite));
     const job=await state.admit({principal:'owner',requestId:'req',bounds:{upper:2},fields:['id'],maxPages:2});
@@ -81,6 +83,7 @@ test('old claimant cannot publish or contaminate the new claimant after source c
 test('new claimant reuses a committed old-fence page after the source changes', async () => {
   const sqlite=new DatabaseSync(':memory:');
   try {
+    sqlite.exec('CREATE TABLE runs(run_id TEXT PRIMARY KEY)');
     sqlite.exec(readFileSync(new URL('../../workers/core/migrations/0008_export_jobs.sql',import.meta.url),'utf8'));
     const state=exportState(adapter(sqlite));
     const job=await state.admit({principal:'owner',requestId:'req',bounds:{upper:2},fields:['id'],maxPages:3});
@@ -106,6 +109,7 @@ test('new claimant reuses a committed old-fence page after the source changes', 
 test('takeover ignores a complete old-fence object without a receipt', async () => {
   const sqlite=new DatabaseSync(':memory:');
   try {
+    sqlite.exec('CREATE TABLE runs(run_id TEXT PRIMARY KEY)');
     sqlite.exec(readFileSync(new URL('../../workers/core/migrations/0008_export_jobs.sql',import.meta.url),'utf8'));
     const state=exportState(adapter(sqlite));
     const job=await state.admit({principal:'owner',requestId:'uncommitted',bounds:{upper:2},fields:['id'],maxPages:2});

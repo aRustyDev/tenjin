@@ -16,3 +16,18 @@ CREATE TABLE export_chunks (
   receipt_json TEXT NOT NULL,
   PRIMARY KEY (job_id, ordinal)
 );
+CREATE TABLE export_run_sequences (
+  sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id TEXT NOT NULL UNIQUE
+);
+INSERT INTO export_run_sequences(run_id) SELECT run_id FROM runs ORDER BY rowid;
+CREATE TRIGGER export_sequence_insert AFTER INSERT ON runs BEGIN
+  INSERT INTO export_run_sequences(run_id) VALUES (NEW.run_id);
+END;
+CREATE TRIGGER export_sequence_delete AFTER DELETE ON runs BEGIN
+  DELETE FROM export_run_sequences WHERE run_id=OLD.run_id;
+END;
+CREATE TRIGGER export_sequence_update AFTER UPDATE OF run_id ON runs WHEN OLD.run_id<>NEW.run_id BEGIN
+  DELETE FROM export_run_sequences WHERE run_id=OLD.run_id;
+  INSERT INTO export_run_sequences(run_id) VALUES (NEW.run_id);
+END;
