@@ -55,7 +55,10 @@ allowed and denied cases.
 A private `claimArtifactPurge` primitive requires an explicit `purge` permission
 and atomically fences a generation only when it has no source pin or active
 reservation. Registration rejects a directory while one of its generations has
-a purge claim. The `reconcileArtifactPurge` primitive rechecks the permission,
+a purge claim. Listing, direct downloads and new snapshots treat a purged newest
+generation as a tombstone, so an older generation cannot reappear. Existing
+version pins still resolve their original generations. Purge claims require the
+tombstone-aware migration marker. The `reconcileArtifactPurge` primitive rechecks the permission,
 fences the attempt and accepts only a conditional-delete result. A lost reply
 retains the claim for retry. Run `node --test tests/t04/purge-recovery.test.mjs`
 to exercise deletion, lost-reply recovery, mismatched generation and revocation

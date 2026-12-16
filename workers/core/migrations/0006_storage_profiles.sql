@@ -12,10 +12,10 @@ CREATE TRIGGER pin_model_files AFTER INSERT ON model_versions WHEN NEW.source_ki
     THEN RAISE(ABORT, 'source purge pending') END;
   INSERT INTO model_version_files(name, version, path, upload_id)
     SELECT NEW.name, NEW.version, substr(path, length(NEW.directory) + 2), upload_id
-    FROM artifact_uploads WHERE rowid IN (
+    FROM artifact_uploads WHERE state='available' AND rowid IN (
       SELECT max(a.rowid) FROM artifact_uploads a JOIN runs r
         ON r.run_id = a.run_id AND r.experiment_id = a.experiment_id
-      WHERE a.run_id = NEW.run_id AND a.state = 'available'
+      WHERE a.run_id = NEW.run_id AND a.state IN ('available','purge-claimed','purged')
         AND substr(a.path, 1, length(NEW.directory) + 1) = NEW.directory || '/'
       GROUP BY a.path
     );
@@ -35,3 +35,7 @@ CREATE TRIGGER pin_model_files AFTER INSERT ON model_versions WHEN NEW.source_ki
     )
   ) THEN RAISE(ABORT, 'invalid model directory') END;
 END;
+
+-- Presence confirms the tombstone-aware snapshot trigger is installed.
+CREATE TABLE artifact_purge_safety (version INTEGER PRIMARY KEY CHECK (version = 1));
+INSERT INTO artifact_purge_safety VALUES (1);

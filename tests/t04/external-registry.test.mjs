@@ -66,5 +66,7 @@ test('pin and purge claims exclude each other in both orders', async () => {
     assert.throws(() => sql.exec("INSERT INTO model_versions(name,version,run_id,source,directory,created_at,actor_id) VALUES ('m',2,'r','runs:/r/other','other',0,'alice')"),/source purge pending/);
     assert.equal(sql.prepare('SELECT count(*) n FROM model_versions').get().n,1);
     assert.equal((await claimArtifactPurge({DB:db},{...identity,digest:'wrong'},'purge')).status,403);
+    sql.exec('DROP TABLE artifact_purge_safety');
+    assert.equal((await claimArtifactPurge({DB:db},identity,'pin')).status,503);
   } finally { sql.close(); }
 });

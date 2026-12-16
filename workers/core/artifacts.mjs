@@ -62,6 +62,13 @@ function profileFor(row) {
   return row.storage_profile ? { profile: row.storage_profile } : {};
 }
 
+// Completed purge generations are tombstones for a logical path. Newer
+// in-progress uploads leave the last completed generation visible.
+const currentGeneration = `NOT EXISTS (SELECT 1 FROM artifact_uploads newer
+  WHERE newer.experiment_id=artifact_uploads.experiment_id AND newer.run_id=artifact_uploads.run_id
+    AND newer.path=artifact_uploads.path AND newer.rowid>artifact_uploads.rowid
+    AND newer.state IN ('available','purge-claimed','purged'))`;
+
 function listing(rows, path) {
   const prefix = path ? path.replace(/\/$/, '') + '/' : '';
   const files = new Map();
@@ -155,7 +162,7 @@ export async function artifactRequest(request, env, digest) {
   if (!env.TRANSFER || !env.GRANT_SIGNING_KEY) return unavailable();
   const resource = `${target.experiment}/${target.run}/${target.path}`;
   if (action === 'list') {
-    const rows = await env.DB.prepare(`SELECT path, size FROM artifact_uploads WHERE experiment_id = ? AND run_id = ? AND state = 'available' AND ${permission} ORDER BY rowid ASC`)
+    const rows = await env.DB.prepare(`SELECT path, size FROM artifact_uploads WHERE experiment_id = ? AND run_id = ? AND state = 'available' AND ${currentGeneration} AND ${permission} ORDER BY rowid ASC`)
       .bind(target.experiment, target.run, digest, Math.floor(Date.now() / 1000), target.experiment, role).all();
     return listing(rows.results, target.path);
   }
@@ -192,7 +199,7 @@ export async function artifactRequest(request, env, digest) {
     return Response.json({ upload_id: uploadId, credentials: result.credentials });
   }
   if (action === 'download') {
-    const row = await env.DB.prepare(`SELECT * FROM artifact_uploads WHERE experiment_id = ? AND run_id = ? AND path = ? AND state = 'available' AND ${permission} ORDER BY rowid DESC LIMIT 1`)
+    const row = await env.DB.prepare(`SELECT * FROM artifact_uploads WHERE experiment_id = ? AND run_id = ? AND path = ? AND state = 'available' AND ${currentGeneration} AND ${permission} ORDER BY rowid DESC LIMIT 1`)
       .bind(target.experiment, target.run, target.path, digest, Math.floor(Date.now() / 1000), target.experiment, role).first();
     if (!row) return error(404, 'RESOURCE_DOES_NOT_EXIST', 'Artifact not found');
     const response = await invoke(env, identity, 'download', resource, { key: row.object_key, ...profileFor(row) });
@@ -310,6 +317,10 @@ export async function reconcileUpload(env, identity, uploadId) {
 // exact-object deletion and recovery before exposing a purge operation.
 export async function claimArtifactPurge(env, identity, uploadId) {
   if (!identity || identity.role !== 'purge') return denied();
+  // Do not create tombstones until the corresponding snapshot trigger exists.
+  try {
+    if (!await env.DB.prepare('SELECT version FROM artifact_purge_safety WHERE version=1').bind().first()) return unavailable();
+  } catch { return unavailable(); }
   const now = Math.floor(Date.now() / 1000);
   const actor = await env.DB.prepare(`SELECT c.id FROM credentials c JOIN permissions p ON p.credential_id=c.id
     WHERE c.id=? AND c.digest=? AND c.revoked=0 AND c.expires_at>? AND p.experiment_id=? AND p.action='purge'`)
@@ -331,6 +342,10 @@ export async function claimArtifactPurge(env, identity, uploadId) {
 // the claim. A later attempt can prove the same key absent or delete it once.
 export async function reconcileArtifactPurge(env, identity, uploadId) {
   if (!identity || identity.role !== 'purge') return denied();
+  // Do not create tombstones until the corresponding snapshot trigger exists.
+  try {
+    if (!await env.DB.prepare('SELECT version FROM artifact_purge_safety WHERE version=1').bind().first()) return unavailable();
+  } catch { return unavailable(); }
   const now = Math.floor(Date.now() / 1000);
   const actor = await env.DB.prepare(`SELECT c.id FROM credentials c JOIN permissions p ON p.credential_id=c.id
     WHERE c.id=? AND c.digest=? AND c.revoked=0 AND c.expires_at>? AND p.experiment_id=? AND p.action='purge'`)
