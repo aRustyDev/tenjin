@@ -26,7 +26,8 @@ const open = async () => {
 };
 try {
   let {objects, ledger, db} = await open();
-  await db.prepare(await readFile(new URL('../../workers/core/migrations/0008_export_jobs.sql',import.meta.url),'utf8')).run();
+  const schema=await readFile(new URL('../../workers/core/migrations/0008_export_jobs.sql',import.meta.url),'utf8');
+  await db.batch(schema.split(';').map(s=>s.trim()).filter(Boolean).map(s=>db.prepare(s)));
   job = await ledger.admit({principal:'owner',requestId:'req',bounds:{upper:2},fields:['id'],maxPages:3});
   const acquired = await ledger.claim(job.id,'worker',100,100);
   const claim = {owner:'worker', fence:acquired.fence};
@@ -44,6 +45,20 @@ try {
   assert.deepEqual(JSON.parse(new TextDecoder().decode(chunks[0])), [{id:1}]);
   assert.equal(await objects.putIfAbsent(`${job.id}/attempts/${claim.fence}/chunks/0`, new TextEncoder().encode('overwrite')), false);
   assert.equal((await ledger.get(job.id)).status,'ready');
+  const nextJob=await ledger.admit({principal:'owner',requestId:'two',bounds:{upper:2},fields:['id'],maxPages:3});
+  const old=await ledger.claim(nextJob.id,'old',200,5);
+  row=7; calls=0;
+  await assert.rejects(runExport(nextJob.id,{state:ledger,reader,objects,claim:{owner:'old',fence:old.fence},clock:()=>201},{afterChunk(){throw Error('interrupted');}}),/interrupted/);
+  assert.equal(calls,1);
+  await mf.dispose(); mf=null;
+  row=99;
+  ({objects,ledger,db}=await open());
+  const current=await ledger.claim(nextJob.id,'new',205,10);
+  await runExport(nextJob.id,{state:ledger,reader,objects,claim:{owner:'new',fence:current.fence},clock:()=>206});
+  assert.equal(calls,2);
+  const restored=await downloadExport(nextJob.id,'owner',{state:ledger,reader,objects});
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(restored[0])),[{id:7}]);
+  assert.equal((await ledger.getChunk(nextJob.id,0)).fence,old.fence);
   console.log('PASS local D1 and R2 persist atomic chunks and job state across runtime restart and reject overwrite');
 } finally {
   await mf?.dispose();

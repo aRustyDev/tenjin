@@ -13,7 +13,8 @@ let mf;
 try {
   mf=new Miniflare({resourcePersistencePath:directory,workers:[{config:{name:'t06-workflow',compatibilityDate:'2026-12-06',manifest:{mainModule:paths[0],modules},exports:{ExportFixture:{type:'workflow',name:'t06-export-workflow'}},env:{DB:{type:'d1',id:'t06-wf-db'},EXPORTS:{type:'r2',name:'t06-wf-r2'}}}}]});
   const db=await mf.getD1Database('DB','t06-workflow');
-  await db.prepare(await readFile('workers/core/migrations/0008_export_jobs.sql','utf8')).run();
+  const schema=await readFile('workers/core/migrations/0008_export_jobs.sql','utf8');
+  await db.batch(schema.split(';').map(s=>s.trim()).filter(Boolean).map(s=>db.prepare(s)));
   await db.prepare('CREATE TABLE fixture_faults (job_id TEXT PRIMARY KEY)').run();
   const ledger=exportState(db);
   const job=await ledger.admit({principal:'owner',requestId:'one',bounds:{upper:2},fields:['id'],maxPages:3});

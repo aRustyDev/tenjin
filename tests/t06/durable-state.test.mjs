@@ -67,6 +67,7 @@ test('old claimant cannot publish or contaminate the new claimant after source c
     await assert.rejects(stale,/claim lost/);
     await runExport(job.id,{state,reader,objects,claim:{owner:'new',fence:current.fence},clock:()=>time});
     assert.equal((await state.get(job.id)).status,'ready');
+    assert.equal((await state.getChunk(job.id,0)).fence,current.fence);
     const chunks=await downloadExport(job.id,'owner',{state,reader,objects});
     assert.deepEqual(JSON.parse(new TextDecoder().decode(chunks[0])),[{id:99}]);
     assert.ok(records.has(`${job.id}/attempts/${old.fence}/chunks/0`));
@@ -74,5 +75,30 @@ test('old claimant cannot publish or contaminate the new claimant after source c
     records.delete(`${job.id}/attempts/${old.fence}/chunks/0`);
     assert.equal(records.has(`${job.id}/attempts/${old.fence}/chunks/0`),false);
     assert.ok(records.has(`${job.id}/attempts/${current.fence}/chunks/0`));
+  } finally {sqlite.close();}
+});
+
+test('new claimant reuses a committed old-fence page after the source changes', async () => {
+  const sqlite=new DatabaseSync(':memory:');
+  try {
+    sqlite.exec(readFileSync(new URL('../../workers/core/migrations/0008_export_jobs.sql',import.meta.url),'utf8'));
+    const state=exportState(adapter(sqlite));
+    const job=await state.admit({principal:'owner',requestId:'req',bounds:{upper:2},fields:['id'],maxPages:3});
+    const old=await state.claim(job.id,'old',10,5);
+    let time=11, first=1, reads=0;
+    const records=new Map();
+    const objects={async get(k){return records.get(k)??null;},async putIfAbsent(k,v){if(records.has(k))return false;records.set(k,v.slice());return true;}};
+    const reader={async authorize(){},async page(_job,cursor){reads++; return cursor===null ? {rows:[{id:first}],next:1} : {rows:[{id:2}],next:null};}};
+    await assert.rejects(runExport(job.id,{state,reader,objects,claim:{owner:'old',fence:old.fence},clock:()=>time},{afterChunk(){throw Error('interrupted');}}),/interrupted/);
+    assert.equal(reads,1);
+    const receipt=await state.getChunk(job.id,0);
+    assert.equal(receipt.fence,old.fence);
+    time=15; first=99;
+    const current=await state.claim(job.id,'new',time,10);
+    await runExport(job.id,{state,reader,objects,claim:{owner:'new',fence:current.fence},clock:()=>time});
+    assert.equal(reads,2);
+    const chunks=await downloadExport(job.id,'owner',{state,reader,objects});
+    assert.deepEqual(JSON.parse(new TextDecoder().decode(chunks[0])),[{id:1}]);
+    assert.equal((await state.getChunk(job.id,1)).fence,current.fence);
   } finally {sqlite.close();}
 });

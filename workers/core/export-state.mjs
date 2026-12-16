@@ -27,6 +27,19 @@ export function exportState(db) {
       const row = await db.prepare("SELECT id FROM export_jobs WHERE id=? AND status='running' AND claim_owner=? AND fence=? AND claim_expires>?").bind(id,owner,fence,now).first();
       if (!row) throw Error('claim lost');
     },
+    async getChunk(id, ordinal) {
+      const row = await db.prepare('SELECT receipt_json FROM export_chunks WHERE job_id=? AND ordinal=?').bind(id,ordinal).first();
+      return row ? JSON.parse(row.receipt_json) : null;
+    },
+    async commitChunk(id, ordinal, item, owner, fence, now) {
+      if (!Number.isSafeInteger(ordinal) || ordinal < 0 || item?.fence !== fence || item?.key !== `${id}/attempts/${fence}/chunks/${ordinal}`) throw Error('invalid chunk receipt');
+      const json = JSON.stringify(item);
+      const result = await db.prepare("INSERT OR IGNORE INTO export_chunks (job_id,ordinal,receipt_json) SELECT id,?,? FROM export_jobs WHERE id=? AND status='running' AND claim_owner=? AND fence=? AND claim_expires>?").bind(ordinal,json,id,owner,fence,now).run();
+      if (result.meta.changes === 1) return;
+      await this.assertClaim(id,owner,fence,now);
+      const existing = await this.getChunk(id,ordinal);
+      if (!existing || JSON.stringify(existing) !== json) throw Error('chunk receipt conflict');
+    },
     async markReady(id, manifest, owner, fence, now) {
       const json = JSON.stringify(manifest);
       const result = await db.prepare("UPDATE export_jobs SET status='ready', manifest_json=?, claim_owner=NULL, claim_expires=NULL WHERE id=? AND status='running' AND claim_owner=? AND fence=? AND claim_expires>?").bind(json,id,owner,fence,now).run();

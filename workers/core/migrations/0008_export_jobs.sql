@@ -10,3 +10,9 @@ CREATE TABLE export_jobs (
   manifest_json TEXT,
   UNIQUE(principal, request_id)
 );
+CREATE TABLE export_chunks (
+  job_id TEXT NOT NULL REFERENCES export_jobs(id),
+  ordinal INTEGER NOT NULL,
+  receipt_json TEXT NOT NULL,
+  PRIMARY KEY (job_id, ordinal)
+);

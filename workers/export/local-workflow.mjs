@@ -29,8 +29,9 @@ export async function runExport(jobId, {state, reader, objects, claim, clock}, h
     if (ordinal >= job.maxPages) throw Error('page limit exceeded');
     await reader.authorize(job);
     await assertClaim();
-    const key = `${jobId}/attempts/${claim.fence}/chunks/${ordinal}`;
-    let envelope = await objects.get(key);
+    const saved = await state.getChunk(jobId, ordinal);
+    const key = saved?.key ?? `${jobId}/attempts/${claim.fence}/chunks/${ordinal}`;
+    let envelope = saved ? await verify(objects, saved) : await objects.get(key);
     let item;
     if (envelope === null) {
       // The reader also checks current initiating authority for each new page.
@@ -47,13 +48,15 @@ export async function runExport(jobId, {state, reader, objects, claim, clock}, h
     if (envelope === null) throw Error('chunk missing');
     let chunk;
     try { chunk = JSON.parse(new TextDecoder().decode(envelope)); } catch { throw Error('object verification failed'); }
-    if (chunk.version !== 1 || chunk.jobId !== jobId || chunk.fence !== claim.fence || chunk.ordinal !== ordinal ||
+    if (chunk.version !== 1 || chunk.jobId !== jobId || chunk.fence !== (saved?.fence ?? claim.fence) || chunk.ordinal !== ordinal ||
         JSON.stringify(chunk.bounds) !== JSON.stringify(job.bounds) || JSON.stringify(chunk.fields) !== JSON.stringify(job.fields) ||
         JSON.stringify(chunk.cursor) !== JSON.stringify(cursor) || !Array.isArray(chunk.rows) || !Object.hasOwn(chunk, 'next') ||
         chunk.rowsDigest !== await digest(encoder.encode(JSON.stringify(chunk.rows)))) throw Error('object verification failed');
-    item = {key, cursor, size:envelope.byteLength, digest:await digest(envelope), count:chunk.rows.length, next:chunk.next};
+    item = {key, fence:chunk.fence, cursor, size:envelope.byteLength, digest:await digest(envelope), count:chunk.rows.length, next:chunk.next};
     await verify(objects, item);
     await assertClaim();
+    if (saved && JSON.stringify(saved) !== JSON.stringify(item)) throw Error('chunk receipt mismatch');
+    if (!saved) await state.commitChunk(jobId,ordinal,item,claim.owner,claim.fence,clock());
     chunks.push(item);
     await hooks.afterChunk?.(ordinal);
     cursor = item.next;
