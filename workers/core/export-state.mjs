@@ -27,7 +27,7 @@ export function exportState(db) {
     },
     async claim(id, owner, now, ttl) {
       if (!owner || !Number.isSafeInteger(now) || !Number.isSafeInteger(ttl) || ttl < 1) throw Error('invalid claim');
-      const result = await db.prepare("UPDATE export_jobs SET status='running', fence=fence+1, claim_owner=?, claim_expires=? WHERE id=? AND status<>'ready' AND (claim_owner IS NULL OR claim_expires<=?)").bind(owner,now+ttl,id,now).run();
+      const result = await db.prepare("UPDATE export_jobs SET status='running', fence=fence+1, claim_owner=?, claim_expires=? WHERE id=? AND status<>'ready' AND (claim_owner IS NULL OR claim_expires<=?) AND NOT EXISTS (SELECT 1 FROM export_abandoned a WHERE a.job_id=export_jobs.id)").bind(owner,now+ttl,id,now).run();
       return result.meta.changes === 1 ? read(id) : null;
     },
     async assertClaim(id, owner, fence, now) {
@@ -39,11 +39,17 @@ export function exportState(db) {
       return row?.envelope_json ?? null;
     },
     async putIntent(id, ordinal, envelope, owner, fence, now) {
-      const result = await db.prepare("INSERT OR IGNORE INTO export_page_intents (job_id,ordinal,envelope_json) SELECT id,?,? FROM export_jobs WHERE id=? AND status='running' AND claim_owner=? AND fence=? AND claim_expires>?").bind(ordinal,envelope,id,owner,fence,now).run();
-      if (!result.meta.changes) await this.assertClaim(id,owner,fence,now);
-      const saved = await this.getIntent(id,ordinal);
-      if (!saved) throw Error('intent missing');
-      return saved;
+      await db.prepare(`INSERT OR IGNORE INTO export_page_intents (job_id,ordinal,envelope_json) SELECT id,?,? FROM export_jobs WHERE id=? AND status='running' AND claim_owner=? AND fence=? AND claim_expires>? AND ${readyAuthority}`).bind(ordinal,envelope,id,owner,fence,now,now).run();
+      const saved = await db.prepare(`SELECT i.envelope_json FROM export_page_intents i JOIN export_jobs ON export_jobs.id=i.job_id WHERE i.job_id=? AND i.ordinal=? AND export_jobs.status='running' AND export_jobs.claim_owner=? AND export_jobs.fence=? AND export_jobs.claim_expires>? AND ${readyAuthority}`).bind(id,ordinal,owner,fence,now,now).first();
+      if (!saved) throw Error('claim lost or access revoked');
+      return saved.envelope_json;
+    },
+    // Private primitive: caller authenticates principal. An expired job is
+    // tombstoned permanently before its remaining page data is removed.
+    async abandonExpired(principal, now, limit) {
+      if (!principal || !Number.isSafeInteger(now) || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw Error('invalid cleanup');
+      const result = await db.prepare(`INSERT OR IGNORE INTO export_abandoned(job_id) SELECT id FROM export_jobs WHERE principal=? AND status='running' AND claim_expires<=? AND NOT EXISTS (SELECT 1 FROM export_abandoned a WHERE a.job_id=export_jobs.id) ORDER BY claim_expires,id LIMIT ?`).bind(principal,now,limit).run();
+      return result.meta.changes;
     },
     async getChunk(id, ordinal) {
       const row = await db.prepare('SELECT receipt_json FROM export_chunks WHERE job_id=? AND ordinal=?').bind(id,ordinal).first();
@@ -51,14 +57,20 @@ export function exportState(db) {
     },
     async commitChunk(id, ordinal, item, owner, fence, now) {
       if (!Number.isSafeInteger(ordinal) || ordinal < 0 || !Number.isSafeInteger(item?.fence) || item?.key !== `${id}/attempts/${item.fence}/chunks/${ordinal}`) throw Error('invalid chunk receipt');
+      const existing = await this.getChunk(id,ordinal);
+      if (existing) {
+        await this.assertClaim(id,owner,fence,now);
+        if (JSON.stringify(existing) !== JSON.stringify(item)) throw Error('chunk receipt conflict');
+        return;
+      }
       const intent = await this.getIntent(id,ordinal);
       if (!intent || JSON.parse(intent).fence !== item.fence) throw Error('intent missing');
       const json = JSON.stringify(item);
       const result = await db.prepare("INSERT OR IGNORE INTO export_chunks (job_id,ordinal,receipt_json) SELECT id,?,? FROM export_jobs WHERE id=? AND status='running' AND claim_owner=? AND fence=? AND claim_expires>?").bind(ordinal,json,id,owner,fence,now).run();
       if (result.meta.changes === 1) return;
       await this.assertClaim(id,owner,fence,now);
-      const existing = await this.getChunk(id,ordinal);
-      if (!existing || JSON.stringify(existing) !== json) throw Error('chunk receipt conflict');
+      const committed = await this.getChunk(id,ordinal);
+      if (!committed || JSON.stringify(committed) !== json) throw Error('chunk receipt conflict');
     },
     async markReady(id, manifest, owner, fence, now) {
       const json = JSON.stringify(manifest);

@@ -165,3 +165,51 @@ test('restart after intent and before put retains bytes and cursor across takeov
     assert.equal((await state.getChunk(job.id,0)).next,'second');
   } finally {sqlite.close();}
 });
+
+test('revocation between page read and intent write prevents storing rows', async () => {
+  const sqlite=new DatabaseSync(':memory:');
+  try {
+    sqlite.exec('CREATE TABLE runs(run_id TEXT PRIMARY KEY)'); seedAccess(sqlite);
+    for (const migration of ['0008_export_jobs.sql','0009_export_page_intents.sql']) sqlite.exec(readFileSync(new URL(`../../workers/core/migrations/${migration}`,import.meta.url),'utf8'));
+    const state=exportState(adapter(sqlite));
+    const job=await state.admit({principal:'owner',requestId:'revoked',bounds:{experimentIds:['one']},fields:['id'],maxPages:1});
+    const claim=await state.claim(job.id,'worker',10,10);
+    const reader={async authorize(){},async page(){sqlite.exec("DELETE FROM permissions WHERE credential_id='owner' AND action='export'"); return {rows:[{id:'sensitive'}],next:null};}};
+    const objects={async get(){return null;},async putIfAbsent(){throw Error('unexpected object write');}};
+    await assert.rejects(runExport(job.id,{state,reader,objects,claim:{owner:'worker',fence:claim.fence},clock:()=>11}),/access revoked/);
+    assert.equal(await state.getIntent(job.id,0),null);
+  } finally {sqlite.close();}
+});
+
+test('committed intents are removed and bounded owner cleanup tombstones expired jobs', async () => {
+  const sqlite=new DatabaseSync(':memory:');
+  try {
+    sqlite.exec('CREATE TABLE runs(run_id TEXT PRIMARY KEY)'); seedAccess(sqlite);
+    for (const migration of ['0008_export_jobs.sql','0009_export_page_intents.sql']) sqlite.exec(readFileSync(new URL(`../../workers/core/migrations/${migration}`,import.meta.url),'utf8'));
+    const state=exportState(adapter(sqlite));
+    const make=async requestId=>{const job=await state.admit({principal:'owner',requestId,bounds:{experimentIds:['one']},fields:['id'],maxPages:1}); const claim=await state.claim(job.id,'worker',10,10); await state.putIntent(job.id,0,JSON.stringify({fence:claim.fence,rows:['secret']}),'worker',claim.fence,11); return {job,claim};};
+    const committed=await make('committed');
+    const receipt={fence:committed.claim.fence,key:`${committed.job.id}/attempts/${committed.claim.fence}/chunks/0`};
+    await state.commitChunk(committed.job.id,0,receipt,'worker',committed.claim.fence,11);
+    assert.equal(await state.getIntent(committed.job.id,0),null);
+    await state.commitChunk(committed.job.id,0,receipt,'worker',committed.claim.fence,11);
+    const a=await make('abandoned-a'), b=await make('abandoned-b');
+    assert.equal(await state.abandonExpired('other',20,1),0);
+    assert.equal(await state.abandonExpired('owner',19,1),0);
+    assert.equal(await state.abandonExpired('owner',20,1),1);
+    assert.equal(await state.abandonExpired('owner',20,100),2);
+    assert.equal(await state.getIntent(a.job.id,0),null); assert.equal(await state.getIntent(b.job.id,0),null);
+    assert.equal(await state.claim(a.job.id,'new',21,10),null);
+    await assert.rejects(state.abandonExpired('owner',21,101),/invalid cleanup/);
+  } finally {sqlite.close();}
+});
+
+test('migration rejects a pre-intent running job', () => {
+  const sqlite=new DatabaseSync(':memory:');
+  try {
+    sqlite.exec('CREATE TABLE runs(run_id TEXT PRIMARY KEY)'); seedAccess(sqlite);
+    sqlite.exec(readFileSync(new URL('../../workers/core/migrations/0008_export_jobs.sql',import.meta.url),'utf8'));
+    sqlite.exec("INSERT INTO export_jobs(id,principal,request_id,request_json,status) VALUES ('old','owner','old','{}','running')");
+    assert.throws(()=>sqlite.exec(readFileSync(new URL('../../workers/core/migrations/0009_export_page_intents.sql',import.meta.url),'utf8')),/CHECK constraint failed/);
+  } finally {sqlite.close();}
+});
