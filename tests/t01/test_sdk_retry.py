@@ -74,6 +74,7 @@ class RetryTests(unittest.TestCase):
         self.assertEqual(len(attempts), expected, path)
         self.assertEqual(attempts[0][:2], (method, '/api/2.0/mlflow/' + path))
         self.assertEqual(attempts, [attempts[0]] * expected)
+        return attempts[0][3]
 
     def test_transient_retry_budget_and_permanent_errors(self):
         for op, method, path, transient in [
@@ -188,3 +189,33 @@ class RetryTests(unittest.TestCase):
         self.assertEqual(records, {'fixture': '42'})
         self.assertEqual(attempts, [('POST', '/api/2.0/mlflow/experiments/create'),
                                     ('GET', '/api/2.0/mlflow/experiments/get-by-name')])
+
+    def test_run_creation_and_experiment_tag_after_lost_ack(self):
+        # MLflow retries an identical tag mutation, but a lost create response
+        # requires reconciliation before the caller can start another run.
+        for operation, path, count in [
+            (lambda c: c.create_run('1', start_time=1000, run_name='fixture'), 'runs/create', 1),
+            (lambda c: c.set_experiment_tag('1', 'key', 'value'), 'experiments/set-experiment-tag', 2),
+        ]:
+            with self.subTest(path=path, status='lost'):
+                self.check_attempts(operation, 'POST', path, None, count, lost_ack=True)
+            for status, attempts in [(400, 1), (503, count)]:
+                with self.subTest(path=path, status=status):
+                    self.check_attempts(operation, 'POST', path, status, attempts)
+
+    def test_search_retries_preserve_filters_and_paging(self):
+        for search, path, expression in [
+            (lambda client, **options: client.search_runs(['1'], **options),
+             'runs/search', "tags.team = 'sample'"),
+            (lambda client, **options: client.search_experiments(**options),
+             'experiments/search', "name = 'sample'"),
+        ]:
+            def operation(client):
+                return search(client, filter_string=expression, max_results=3, page_token='cursor')
+
+            for status, attempts in [(400, 1), (503, 2)]:
+                with self.subTest(path=path, status=status):
+                    body = json.loads(self.check_attempts(operation, 'POST', path, status, attempts))
+                    self.assertEqual(body['filter'], expression)
+                    self.assertEqual(body['page_token'], 'cursor')
+                    self.assertEqual(int(body['max_results']), 3)
