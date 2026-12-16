@@ -111,6 +111,28 @@ class RetryTests(unittest.TestCase):
                 with self.subTest(path=path, status=status):
                     self.check_attempts(operation, method, path, status, count)
 
+    def test_additional_lost_ack_retry_classes(self):
+        # The fixture treats duplicate writes as idempotent so this measures
+        # client retry behavior, rather than deployed server behavior.
+        for operation, path, retry_count in [
+            (lambda c: c.log_metric('r1', 'metric', 1.0, timestamp=1000, step=0), 'runs/log-metric', 2),
+            (lambda c: c.delete_tag('r1', 'key'), 'runs/delete-tag', 1),
+        ]:
+            with self.subTest(path=path):
+                self.check_attempts(operation, 'POST', path, None, retry_count, lost_ack=True)
+
+    def test_more_selected_route_errors_and_retries(self):
+        for operation, method, path, retry_count in [
+            (lambda c: c.get_metric_history('r1', 'metric'), 'GET', 'metrics/get-history', 2),
+            # The SDK fetches the registered model before attempting the
+            # tag operation, so an upstream failure stops at the read.
+            (lambda c: c.set_registered_model_tag('fixture', 'key', 'value'), 'GET', 'registered-models/get', 2),
+            (lambda c: c.delete_run('r1'), 'POST', 'runs/delete', 2),
+        ]:
+            for status, expected in [(400, 1), (503, retry_count)]:
+                with self.subTest(path=path, status=status):
+                    self.check_attempts(operation, method, path, status, expected)
+
     def test_named_create_reconciles_after_lost_response(self):
         attempts = []
         records = {}
