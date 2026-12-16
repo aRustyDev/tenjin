@@ -36,11 +36,13 @@ try {
   const create = async model => gateway.fetch(new Request('http://localhost/api/2.0/mlflow/registered-models/create',{
     method:'POST',headers:{authorization:'Bearer '+fixture.token,'content-type':'application/json'},
     body:JSON.stringify({name:model})}));
-  const publicSearch = async () => {
+  const publicSearch = async (status, expected) => {
     const result = await gateway.fetch(new Request('http://localhost/api/2.0/mlflow/registered-models/search',{
       headers:{authorization:'Bearer '+fixture.token}}));
-    assert.equal(result.status,404);
-    assert.equal((await result.json()).error_code,'ENDPOINT_NOT_FOUND');
+    assert.equal(result.status,status);
+    const body = await result.json();
+    if (status === 200) assert.deepEqual(body.registered_models.map(item => item.name),expected);
+    else assert.equal(body.error_code,'PERMISSION_DENIED');
   };
   const scopedHits = async () => (await db.prepare(`
     SELECT count(*) AS n FROM registry_search AS f
@@ -73,7 +75,7 @@ try {
       assert.equal(await scopedHits(),0);
     } finally { await db.prepare('DROP TRIGGER fail_delivery').run(); }
     const child = spawn(python,['-B',root+'/tests/t02-d1/sdk_scoped_search.py'],{
-      env,stdio:['pipe','ignore','ignore'],timeout:30000});
+      env,stdio:['pipe','ignore','inherit'],timeout:30000});
     const done = once(child,'close');
     child.stdin.end(JSON.stringify({url,token:fixture.token,name}));
     assert.equal((await done)[0],0,'loopback SDK create and read failed');
@@ -100,12 +102,13 @@ try {
       assert.equal((await response.json()).error_code,'RESOURCE_ALREADY_EXISTS');
     assert.deepEqual(await snapshot(),[1,1,1,1,1]);
     assert.deepEqual(await pending(),original);
-    await publicSearch();
+    await publicSearch(200,[name]);
     assert.equal(await scopedHits(),1);
     // Losing only the read grant must hide the row even before revocation.
     await db.prepare("DELETE FROM model_permissions WHERE credential_id=? AND action='read'")
       .bind(fixture.credential_id).run();
     assert.equal(await scopedHits(),0);
+    await publicSearch(200,[]);
     assert.equal(await count('registry_search'),1);
     assert.equal((await db.prepare('SELECT actor_id FROM registry_audit').first()).actor_id,fixture.credential_id);
   } finally {
@@ -114,7 +117,29 @@ try {
   }
   assert.equal((await create(name)).status,403);
   assert.equal(await scopedHits(),0);
-  await publicSearch();
+  await publicSearch(403);
+  const unsupported = await gateway.fetch(new Request('http://localhost/api/2.0/mlflow/registered-models/nonexistent', {headers:{authorization:'Bearer '+fixture.token}}));
+  assert.equal(unsupported.status,404);
   assert.deepEqual(await snapshot(),[1,1,1,1,1]);
-  console.log('PASS atomic grants, denied neighbor, event and delivery rollback, SDK recovery, scoped FTS, unsupported public search, revocation and one unsent pending row');
+  // A separate principal sees only its grants and cannot reuse another
+  // principal's cursor or change the page size attached to it.
+  const token2 = 'another-local-fixture-token';
+  const digest2 = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token2))),b=>b.toString(16).padStart(2,'0')).join('');
+  await db.prepare("INSERT INTO credentials VALUES ('second',?,0,unixepoch()+300)").bind(digest2).run();
+  for (const model of ['page-a','page-b']) {
+    await db.prepare('INSERT INTO registered_models(name,created_at,actor_id) VALUES (?,1,?)').bind(model,'second').run();
+    await db.prepare("INSERT INTO model_permissions VALUES ('second',?,'read')").bind(model).run();
+  }
+  const search = (token, query) => gateway.fetch(new Request('http://localhost/api/2.0/mlflow/registered-models/search?'+query,{headers:{authorization:'Bearer '+token}}));
+  const first = await (await search(token2,'max_results=1')).json();
+  assert.deepEqual(first.registered_models.map(m=>m.name),['page-a']);
+  assert.ok(first.next_page_token);
+  const query = 'max_results=1&page_token='+encodeURIComponent(first.next_page_token);
+  assert.deepEqual((await (await search(token2,query)).json()).registered_models.map(m=>m.name),['page-b']);
+  assert.equal((await search(fixture.token,query)).status,400);
+  assert.equal((await search(token2,'max_results=2&page_token='+encodeURIComponent(first.next_page_token))).status,400);
+  await db.prepare("DELETE FROM model_permissions WHERE credential_id='second' AND name='page-b'").run();
+  assert.deepEqual((await (await search(token2,query)).json()).registered_models,[]);
+  assert.equal((await search(token2,'filter=unsupported')).status,400);
+  console.log('PASS atomic grants, denied neighbor, event and delivery rollback, SDK recovery, scoped FTS and public search, revocation and one unsent pending row');
 } finally { await binding.dispose(); }
