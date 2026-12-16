@@ -51,6 +51,7 @@ jobs:
           node tests/t06/r2-restart.mjs
           node tests/t06/workflow-runtime.mjs
           node tests/t06/private-access-runtime.mjs
+          "$PYTHON" -B -m unittest discover -s tests/t02-d1 -p 'test_*.py' -v
       - name: Run prototype fixtures
         env:
           CHROME: /usr/bin/google-chrome
