@@ -9,6 +9,7 @@ function fixture() {
   let allowed = true, readyCount = 0, requests = 0, firstRows = [{id:1},{id:2}];
   const state = {
     async get(id) { return id === job.id ? job : null; },
+    async assertClaim(_id, owner, fence) { if (owner !== 'worker' || fence !== 1) throw Error('claim lost'); },
     async markReady(id, manifest) { assert.equal(id, job.id); if (job.status !== 'ready') {job.status = 'ready'; job.manifest = manifest; readyCount++;} },
   };
   const objects = {
@@ -19,7 +20,7 @@ function fixture() {
     async authorize(_job, actor = 'owner') { if (!allowed || actor !== 'owner') throw Error('denied'); },
     async page(j, cursor) { await this.authorize(j); requests++; return cursor === null ? {rows:firstRows,next:2} : {rows:[{id:3}],next:null}; },
   };
-  return {state, objects, reader, records, job, revoke() {allowed = false;}, changeFirstPage() {firstRows = [{id:99}];}, readyCount:()=>readyCount, requests:()=>requests};
+  return {state, objects, reader, records, job, claim:{owner:'worker',fence:1}, clock:()=>1, revoke() {allowed = false;}, changeFirstPage() {firstRows = [{id:99}];}, readyCount:()=>readyCount, requests:()=>requests};
 }
 
 test('lost chunk acknowledgment reuses the committed page after source changes', async () => {

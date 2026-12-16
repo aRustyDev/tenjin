@@ -5,6 +5,7 @@ import {readFileSync, mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {exportState} from '../../workers/core/export-state.mjs';
+import {runExport, downloadExport} from '../../workers/export/local-workflow.mjs';
 
 function adapter(sqlite) {
   return {prepare(sql) { return {bind(...args) { const stmt=sqlite.prepare(sql); return {
@@ -41,4 +42,31 @@ test('durable admission deduplicates and stale claims cannot publish', async () 
     db?.close();
     rmSync(dir,{recursive:true,force:true});
   }
+});
+
+test('old claimant cannot publish or make its late chunk acceptable to a new claimant', async () => {
+  const sqlite=new DatabaseSync(':memory:');
+  try {
+    sqlite.exec(readFileSync(new URL('../../workers/core/migrations/0008_export_jobs.sql',import.meta.url),'utf8'));
+    const state=exportState(adapter(sqlite));
+    const job=await state.admit({principal:'owner',requestId:'req',bounds:{upper:2},fields:['id'],maxPages:2});
+    const old=await state.claim(job.id,'old',10,5);
+    let time=11, value=1;
+    const records=new Map();
+    const objects={async get(k){return records.get(k)??null;},async putIfAbsent(k,v){if(records.has(k))return false;records.set(k,v.slice());return true;}};
+    const reader={async authorize(){}, async page(){return {rows:[{id:value}],next:null};}};
+    let release, waiting;
+    const held=new Promise(resolve=>{release=resolve;});
+    const inFlight=new Promise(resolve=>{waiting=resolve;});
+    const stale=runExport(job.id,{state,reader,objects,claim:{owner:'old',fence:old.fence},clock:()=>time},{afterClaimBeforePut(){waiting();return held;}});
+    await inFlight;
+    time=15;
+    const current=await state.claim(job.id,'new',time,10);
+    value=99;
+    release();
+    await assert.rejects(stale,/claim lost/);
+    await assert.rejects(runExport(job.id,{state,reader,objects,claim:{owner:'new',fence:current.fence},clock:()=>time}),/object verification failed/);
+    assert.equal((await state.get(job.id)).status,'running');
+    await assert.rejects(downloadExport(job.id,'owner',{state,reader,objects}),/unavailable/);
+  } finally {sqlite.close();}
 });

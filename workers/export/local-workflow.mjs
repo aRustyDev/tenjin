@@ -16,15 +16,19 @@ async function verify(objects, item) {
 }
 
 // No row data is returned to a Workflow checkpoint. Persist only references.
-export async function runExport(jobId, {state, reader, objects}, hooks = {}) {
+export async function runExport(jobId, {state, reader, objects, claim, clock}, hooks = {}) {
   const job = await state.get(jobId);
   if (!job) throw Error('job missing');
   if (job.status === 'ready') return {jobId, status: 'ready'};
+  if (!claim || typeof claim.owner !== 'string' || !Number.isSafeInteger(claim.fence) || typeof clock !== 'function') throw Error('claim required');
+  const assertClaim = () => state.assertClaim(jobId, claim.owner, claim.fence, clock());
+  await assertClaim();
   let cursor = null;
   const chunks = [];
   for (let ordinal = 0; ; ordinal++) {
     if (ordinal >= job.maxPages) throw Error('page limit exceeded');
     await reader.authorize(job);
+    await assertClaim();
     const key = `${jobId}/chunks/${ordinal}`;
     let envelope = await objects.get(key);
     let item;
@@ -32,7 +36,10 @@ export async function runExport(jobId, {state, reader, objects}, hooks = {}) {
       // The reader also checks current initiating authority for each new page.
       const page = await reader.page(job, cursor);
       const bytes = encoder.encode(JSON.stringify(page.rows));
-      const chunk = {version:1, jobId, ordinal, bounds:job.bounds, fields:job.fields, cursor, next:page.next, rows:page.rows, rowsDigest:await digest(bytes)};
+      const chunk = {version:1, jobId, fence:claim.fence, ordinal, bounds:job.bounds, fields:job.fields, cursor, next:page.next, rows:page.rows, rowsDigest:await digest(bytes)};
+      await hooks.beforeChunkPut?.(ordinal);
+      await assertClaim();
+      await hooks.afterClaimBeforePut?.(ordinal);
       await objects.putIfAbsent(key, encoder.encode(JSON.stringify(chunk)));
       await hooks.afterChunkPut?.(ordinal);
       envelope = await objects.get(key);
@@ -40,12 +47,13 @@ export async function runExport(jobId, {state, reader, objects}, hooks = {}) {
     if (envelope === null) throw Error('chunk missing');
     let chunk;
     try { chunk = JSON.parse(new TextDecoder().decode(envelope)); } catch { throw Error('object verification failed'); }
-    if (chunk.version !== 1 || chunk.jobId !== jobId || chunk.ordinal !== ordinal ||
+    if (chunk.version !== 1 || chunk.jobId !== jobId || chunk.fence !== claim.fence || chunk.ordinal !== ordinal ||
         JSON.stringify(chunk.bounds) !== JSON.stringify(job.bounds) || JSON.stringify(chunk.fields) !== JSON.stringify(job.fields) ||
         JSON.stringify(chunk.cursor) !== JSON.stringify(cursor) || !Array.isArray(chunk.rows) || !Object.hasOwn(chunk, 'next') ||
         chunk.rowsDigest !== await digest(encoder.encode(JSON.stringify(chunk.rows)))) throw Error('object verification failed');
     item = {key, cursor, size:envelope.byteLength, digest:await digest(envelope), count:chunk.rows.length, next:chunk.next};
     await verify(objects, item);
+    await assertClaim();
     chunks.push(item);
     await hooks.afterChunk?.(ordinal);
     cursor = item.next;
@@ -62,7 +70,7 @@ export async function runExport(jobId, {state, reader, objects}, hooks = {}) {
   await verify(objects, entry);
   for (const item of chunks) await verify(objects, item);
   await reader.authorize(job);
-  await state.markReady(jobId, entry);
+  await state.markReady(jobId, entry, claim.owner, claim.fence, clock());
   return {jobId, status: 'ready', manifest: entry};
 }
 

@@ -23,6 +23,10 @@ export function exportState(db) {
       const result = await db.prepare("UPDATE export_jobs SET status='running', fence=fence+1, claim_owner=?, claim_expires=? WHERE id=? AND status<>'ready' AND (claim_owner IS NULL OR claim_expires<=?)").bind(owner,now+ttl,id,now).run();
       return result.meta.changes === 1 ? read(id) : null;
     },
+    async assertClaim(id, owner, fence, now) {
+      const row = await db.prepare("SELECT id FROM export_jobs WHERE id=? AND status='running' AND claim_owner=? AND fence=? AND claim_expires>?").bind(id,owner,fence,now).first();
+      if (!row) throw Error('claim lost');
+    },
     async markReady(id, manifest, owner, fence, now) {
       const json = JSON.stringify(manifest);
       const result = await db.prepare("UPDATE export_jobs SET status='ready', manifest_json=?, claim_owner=NULL, claim_expires=NULL WHERE id=? AND status='running' AND claim_owner=? AND fence=? AND claim_expires>?").bind(json,id,owner,fence,now).run();
