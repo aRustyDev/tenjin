@@ -37,3 +37,12 @@ Run the self-test from the repository root with `python3.12 -m unittest discover
 - **Prerequisites** — P01 captures, Tenjin T02 and the chosen transport. Shared T05 also requires applicable Aethersprite T08–T10. Hosted activation requires M05.
 
 Use isolated fixture identities, synthetic keys and controlled receivers. Before execution reset receiver state. After execution stop new sends, reconcile or retain uncertain attempts and receipts, shut down listeners, and remove temporary credentials and scratch state. Preserve sanitized results and identify the owner of any unresolved hold.
+
+<a id="gate-local-transport-model"></a>
+## Local transport model
+
+`fixtures/t05/local_adapter.py` is an in-memory compatibility model with a loopback-only HTTP sender. It reads committed pending rows produced by the real Core schema and triggers in an isolated SQLite fixture, preserves separate dispatch and outcome fields, and models fenced settlement and audited replay. It leaves the T02 pending-only outbox schema unchanged. Timestamp, tags and description are synthetic inputs because the current event snapshot does not include all upstream fields. It is not a deployed Worker or an Aethersprite implementation.
+
+Run `/private/tmp/tenjin-p01-venv/bin/python -B -m unittest discover -s fixtures/t05 -v` using the existing MLflow 3.18.0 environment, or any compatible Python 3.12 interpreter. Nine tests passed locally. They compare all four captured payloads and headers byte for byte, send signed and unsigned messages to two loopback receivers, and exercise committed Core outbox rows, rollback, secret-preserving fixture policy updates, lost acknowledgment and retry, duplicate admission, stale settlement, late dispatch, dead-letter after success, missing key, changed subscription revision, denied replay, replay after revision change, and synchronous timeout without resend. No external credentials, hosted endpoints or live R2 are used. Both listeners close on exit and their state is in memory.
+
+The fixture does not prove durable state, actual Queue or DLQ behavior, the deployed Core event interface, a real Aethersprite profile, replay authorization or a pinned synchronous SDK response contract. It models authorization, policy update and secret lookup as supplied fixture policy. T05 remains open until the selected transport, T02, signing custody and the complete T05 acceptance cases are independently qualified. Hosted webhook activation remains off.
