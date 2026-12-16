@@ -32,6 +32,7 @@ jobs:
         run: |
           python3.12 -m venv "$RUNNER_TEMP/fixture-python"
           "$RUNNER_TEMP/fixture-python/bin/python" -m pip install --require-hashes -r scripts/p01/requirements.lock
+          npm ci --ignore-scripts --no-audit --no-fund
           npm install --prefix "$RUNNER_TEMP/fixture-cf" --ignore-scripts --no-audit --no-fund --no-save wrangler@4.170.0
       - name: Run transaction and lineage witnesses
         env:
@@ -43,7 +44,10 @@ jobs:
           node tests/t02/workerd.mjs
           node tests/t02/lineage.mjs
           node tests/t02-d1/scoped-search.mjs
+          node tests/t03/scoped-runs.mjs
+          node tests/t04/sdk-abort.mjs
+          node tests/t06/r2-restart.mjs
       - name: Run prototype fixtures
         run: |
-          node --test tests/t03/ui.test.mjs tests/t04/profile.test.mjs tests/t04/publication-recovery.test.mjs tests/t06/local-workflow.test.mjs
+          node --test tests/t03/ui.test.mjs tests/t04/profile.test.mjs tests/t04/publication-recovery.test.mjs tests/t04/r2-attachment.test.mjs tests/t06/local-workflow.test.mjs tests/t06/durable-state.test.mjs
           "$RUNNER_TEMP/fixture-python/bin/python" -B -m unittest discover -s fixtures/t05 -v
