@@ -2,23 +2,35 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {startBinding} from '../../scripts/t02-d1/binding.mjs';
 
-const harness = await startBinding({mode:'local'});
-const files = [
-  'workers/core/schema.sql', 'workers/core/tracking.sql', 'workers/core/artifacts.sql',
-  'workers/core/registry.sql', 'workers/core/migrations/0004_local_transactions.sql',
-  'workers/core/migrations/0005_lineage.sql', 'workers/core/migrations/0006_storage_profiles.sql',
-  'workers/core/migrations/0007_hook_receipts.sql', 'workers/core/migrations/0008_export_jobs.sql',
-];
-try {
-  for (const path of files) {
+const historical = JSON.parse(readFileSync(new URL('../../scripts/t02-d1/manifest.json', import.meta.url), 'utf8'));
+const prototype = JSON.parse(readFileSync(new URL('../../scripts/t02-d1/prototype-manifest.json', import.meta.url), 'utf8'));
+for (const populated of [false, true]) {
+ const harness = await startBinding({mode:'local'});
+ try {
+  const apply = async path => {
     const sql = readFileSync(new URL('../../'+path, import.meta.url), 'utf8').replace(/^--.*$/gm, '');
     for (const statement of sql.match(/\s*CREATE TRIGGER[\s\S]*?\nEND;|[^;]+;/g) || []) {
       if (statement.trim()) await harness.db.prepare(statement).run();
     }
+  };
+  for (const path of [...historical.fresh,...historical.lineage]) await apply(path);
+  if (populated) {
+    await harness.db.prepare("INSERT INTO registered_models(name,created_at,actor_id) VALUES ('existing',1,'fixture')").run();
+    await harness.db.prepare("INSERT INTO webhook_subscriptions VALUES ('existing-sub',1,'registered_model.created',1)").run();
+    await harness.db.prepare("INSERT INTO registered_models(name,created_at,actor_id) VALUES ('historical-event',2,'fixture')").run();
   }
+  for (const path of prototype.after_lineage) await apply(path);
   for (const table of ['hook_event_snapshots', 'hook_receipts', 'export_jobs']) {
     const result = await harness.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?").bind(table).first();
     assert.equal(result?.name, table);
   }
-  console.log('PASS ordered prototype migrations on a fresh local D1');
-} finally { await harness.dispose(); }
+  if (populated) {
+    assert.equal((await harness.db.prepare("SELECT count(*) n FROM registered_models WHERE name IN ('existing','historical-event')").first()).n,2);
+    assert.equal((await harness.db.prepare('SELECT count(*) n FROM webhook_deliveries').first()).n,1);
+    assert.equal((await harness.db.prepare('SELECT count(*) n FROM hook_event_snapshots').first()).n,0);
+    await harness.db.prepare("INSERT INTO registered_models(name,created_at,actor_id) VALUES ('new-event',3,'fixture')").run();
+    assert.equal((await harness.db.prepare('SELECT count(*) n FROM hook_event_snapshots').first()).n,1);
+  }
+  console.log(`PASS ordered prototype migrations on ${populated ? 'populated upgrade' : 'fresh local D1'}`);
+ } finally { await harness.dispose(); }
+}

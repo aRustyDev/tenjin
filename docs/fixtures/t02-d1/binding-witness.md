@@ -14,4 +14,6 @@ The witness checks local or remote Gateway-to-Core behavior, scoped model access
 
 The lost-create scenario now sets a one-retry SDK budget and zero backoff. A local D1 rerun still observed one create attempt and one allocated version after the committed response was lost. The earlier remote witness used zero retries, so the retry-enabled result is local evidence only.
 
+The historical witness manifest remains unchanged. For local prototype integration, `scripts/t02-d1/prototype-manifest.json` lists migrations applied after the historical lineage manifest. `node tests/t02-d1/prototype-migrations.mjs` exercises that order on both fresh and populated local D1 fixtures. This manifest is a local test input and does not by itself configure a hosted bootstrap.
+
 If a fault trigger or counter creation times out, its commit status is ambiguous. Inspect the dedicated database for `t02_witness_fail` and `t02_fault_attempts`. A surviving object leaves fault-fixture cleanup unresolved. Dispose of the dedicated database and verify its absence before closing teardown. A credential-revoked journal entry confirms only credential revocation.
