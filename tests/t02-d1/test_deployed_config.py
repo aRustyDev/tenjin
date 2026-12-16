@@ -28,6 +28,18 @@ class DeploymentConfigTest(unittest.TestCase):
             self.assertTrue(config['observability']['traces']['enabled'])
             self.assertFalse({'r2_buckets', 'queues', 'routes', 'triggers'} & config.keys())
 
+    def test_opt_in_fault_graph_is_private_and_scoped(self):
+        model = 't02-fixture-model-' + 'a' * 32
+        core, fault, gateway = deployed.fault_configuration(self.target, self.receipt, model)
+        self.assertEqual(gateway['services'][0]['service'], fault['name'])
+        self.assertEqual(fault['services'][0]['service'], core['name'])
+        self.assertEqual(fault['vars']['T02_MODEL'], model)
+        self.assertEqual(fault['d1_databases'][0]['database_id'], self.target['database_id'])
+        self.assertFalse(fault['workers_dev'])
+        self.assertFalse(fault['preview_urls'])
+        with self.assertRaises(ValueError):
+            deployed.fault_configuration(self.target, self.receipt, 'other')
+
     def test_invalid_or_enabled_targets_fail(self):
         for key in ('webhooks_enabled', 'r2_enabled'):
             with self.assertRaises(ValueError):
