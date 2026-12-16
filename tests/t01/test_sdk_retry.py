@@ -98,3 +98,71 @@ class RetryTests(unittest.TestCase):
         ]:
             with self.subTest(path=path):
                 self.check_attempts(op, 'POST', path, None, count, lost_ack=True)
+
+    def test_additional_tracking_and_registry_retry_classes(self):
+        # The exact SDK retry policy is measured at a loopback origin. Each
+        # request is checked for byte-for-byte stability across attempts.
+        for operation, method, path, retry_count in [
+            (lambda c: c.get_registered_model('fixture'), 'GET', 'registered-models/get', 2),
+            (lambda c: c.log_metric('r1', 'metric', 1.0, timestamp=1000, step=0), 'POST', 'runs/log-metric', 2),
+            (lambda c: c.delete_tag('r1', 'key'), 'POST', 'runs/delete-tag', 1),
+        ]:
+            for status, count in [(400, 1), (503, retry_count)]:
+                with self.subTest(path=path, status=status):
+                    self.check_attempts(operation, method, path, status, count)
+
+    def test_named_create_reconciles_after_lost_response(self):
+        attempts = []
+        records = {}
+
+        class Origin(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                attempts.append(('POST', urlsplit(self.path).path))
+                self.assert_path = urlsplit(self.path).path
+                if self.assert_path != '/api/2.0/mlflow/experiments/create':
+                    self.send_error(404)
+                    return
+                records[body['name']] = '42'
+                self.close_connection = True
+
+            def do_GET(self):
+                from urllib.parse import parse_qs
+                parsed = urlsplit(self.path)
+                attempts.append(('GET', parsed.path))
+                name = parse_qs(parsed.query).get('experiment_name', [''])[0]
+                if parsed.path != '/api/2.0/mlflow/experiments/get-by-name' or name not in records:
+                    self.send_error(404)
+                    return
+                data = json.dumps({'experiment': {'experiment_id': records[name], 'name': name,
+                    'artifact_location': 'synthetic', 'lifecycle_stage': 'active'}}).encode()
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        with ThreadingHTTPServer(('127.0.0.1', 0), Origin) as server:
+            worker = threading.Thread(target=server.serve_forever, args=(0.02,))
+            worker.start()
+            try:
+                uri = 'http://127.0.0.1:' + str(server.server_port)
+                with patch.dict(os.environ, {'MLFLOW_HTTP_REQUEST_MAX_RETRIES': '1',
+                                             'MLFLOW_HTTP_REQUEST_TIMEOUT': '3',
+                                             'MLFLOW_HTTP_REQUEST_BACKOFF_FACTOR': '0',
+                                             'MLFLOW_ENABLE_TELEMETRY': 'false',
+                                             'NO_PROXY': '127.0.0.1'}, clear=True):
+                    client = MlflowClient(tracking_uri=uri, registry_uri=uri)
+                    with self.assertRaises(MlflowException):
+                        client.create_experiment('fixture')
+                    experiment = client.get_experiment_by_name('fixture')
+                    self.assertEqual(experiment.experiment_id, '42')
+            finally:
+                server.shutdown()
+                worker.join()
+        self.assertEqual(records, {'fixture': '42'})
+        self.assertEqual(attempts, [('POST', '/api/2.0/mlflow/experiments/create'),
+                                    ('GET', '/api/2.0/mlflow/experiments/get-by-name')])
