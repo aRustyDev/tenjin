@@ -57,6 +57,8 @@ try {
   const afterRevoke=await (await sdkSearch(token,{...sdkBody,page_token:sdkFirst.next_page_token})).json();
   assert.deepEqual(afterRevoke.runs,[]);
   data=await (await doSearch('q=north')).json();assert.equal(data.total,0);assert.deepEqual(data.suggestions,[]);
+  data=await (await doSearch('q=north&tag_key=region&tag_value=north&limit=1&cursor='+encodeURIComponent(cursor))).json();
+  assert.equal(data.total,0);assert.deepEqual(data.runs,[]);assert.deepEqual(data.suggestions,[]);
   await db.prepare("INSERT INTO permissions VALUES ('a','a','read')").run();
   const gateway=binding.gateway;
   const auth={async fetch(){return new Response(null,{headers:{authorization:'Bearer '+token,'x-csrf-token':'session-csrf-token'}})}};

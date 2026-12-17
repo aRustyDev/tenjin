@@ -1,5 +1,14 @@
 # T02 isolated D1 preparation
 
+The private configuration generator now emits `caller.json`, a local Wrangler
+entrypoint with a remote service binding to the dedicated Gateway. It accepts
+only loopback-hosted MLflow API requests and must be bound to a loopback
+interface. It contains no credential and must never be deployed. The caller
+configuration and request filter have local unit coverage. The remote service
+binding, application credential lifecycle through the deployed Gateway,
+provisioning, observation readback, and teardown have not been rehearsed
+end-to-end. Do not treat this configuration as an authorization to run them.
+
 This preparation provides a dedicated database definition and an **offline** migration rehearsal. It has not provisioned or accessed a hosted database. `preflight.py` uses in-memory SQLite, not D1, and its passes do not establish hosted D1 behavior. The lineage branch supplies `0005_lineage.sql` separately.
 
 Run from the repository root:

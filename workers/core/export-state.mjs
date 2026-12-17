@@ -27,7 +27,7 @@ export function exportState(db) {
     },
     async claim(id, owner, now, ttl) {
       if (!owner || !Number.isSafeInteger(now) || !Number.isSafeInteger(ttl) || ttl < 1) throw Error('invalid claim');
-      const result = await db.prepare("UPDATE export_jobs SET status='running', fence=fence+1, claim_owner=?, claim_expires=? WHERE id=? AND status<>'ready' AND (claim_owner IS NULL OR claim_expires<=?) AND NOT EXISTS (SELECT 1 FROM export_abandoned a WHERE a.job_id=export_jobs.id)").bind(owner,now+ttl,id,now).run();
+      const result = await db.prepare("UPDATE export_jobs SET status='running', fence=fence+1, claim_owner=?, claim_expires=? WHERE id=? AND status<>'ready' AND (claim_owner IS NULL OR claim_expires<=?) AND NOT EXISTS (SELECT 1 FROM export_abandoned a WHERE a.job_id=export_jobs.id) AND NOT EXISTS (SELECT 1 FROM export_retention r WHERE r.job_id=export_jobs.id AND r.abandon_after<=?)").bind(owner,now+ttl,id,now,now).run();
       return result.meta.changes === 1 ? read(id) : null;
     },
     async assertClaim(id, owner, fence, now) {
@@ -46,12 +46,40 @@ export function exportState(db) {
       if (committed) return null;
       throw Error('claim lost or access revoked');
     },
-    // Private primitive: caller authenticates principal. An expired job is
-    // tombstoned permanently before its remaining page data is removed.
+    // Private maintenance primitive: retention must be explicitly configured.
+    // Never delete objects here: receipts and potentially late writes remain
+    // available to a separately designed exact-object cleanup process.
     async abandonExpired(principal, now, limit) {
       if (!principal || !Number.isSafeInteger(now) || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw Error('invalid cleanup');
-      const result = await db.prepare(`INSERT OR IGNORE INTO export_abandoned(job_id) SELECT id FROM export_jobs WHERE principal=? AND status='running' AND claim_expires<=? AND NOT EXISTS (SELECT 1 FROM export_abandoned a WHERE a.job_id=export_jobs.id) ORDER BY claim_expires,id LIMIT ?`).bind(principal,now,limit).run();
+      const result = await db.prepare(`INSERT OR IGNORE INTO export_abandoned(job_id)
+        SELECT j.id FROM export_jobs j JOIN export_retention r ON r.job_id=j.id
+        WHERE j.principal=? AND j.status IN ('pending','running') AND r.abandon_after<=?
+          AND (j.claim_owner IS NULL OR j.claim_expires<=?)
+          AND NOT EXISTS (SELECT 1 FROM export_abandoned a WHERE a.job_id=j.id)
+        ORDER BY r.abandon_after,j.id LIMIT ?`).bind(principal,now,now,limit).run();
       return result.meta.changes;
+    },
+    async recoverable(principal, now, limit) {
+      if (!principal || !Number.isSafeInteger(now) || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw Error('invalid recovery');
+      // Compare-and-swap the cursor so overlapping ticks cannot overwrite a
+      // newer position with a stale one. A failed contender retries the scan.
+      for (let attempt=0; attempt<10; attempt++) {
+        const cursor = await db.prepare('SELECT last_job_id,version FROM export_recovery_cursor WHERE principal=?').bind(principal).first();
+        const result = await db.prepare(`SELECT j.id FROM export_jobs j
+          LEFT JOIN export_retention r ON r.job_id=j.id
+          WHERE j.principal=? AND j.status IN ('pending','running')
+            AND (j.claim_owner IS NULL OR j.claim_expires<=?)
+            AND (r.abandon_after IS NULL OR r.abandon_after>?)
+            AND NOT EXISTS (SELECT 1 FROM export_abandoned a WHERE a.job_id=j.id)
+          ORDER BY CASE WHEN j.id>? THEN 0 ELSE 1 END,j.id LIMIT ?`).bind(principal,now,now,cursor?.last_job_id ?? '',limit).all();
+        const ids = result.results.map(row => row.id);
+        if (!ids.length) return ids;
+        const saved = cursor
+          ? await db.prepare('UPDATE export_recovery_cursor SET last_job_id=?, version=version+1 WHERE principal=? AND version=?').bind(ids.at(-1),principal,cursor.version).run()
+          : await db.prepare('INSERT OR IGNORE INTO export_recovery_cursor(principal,last_job_id) VALUES (?,?)').bind(principal,ids.at(-1)).run();
+        if (saved.meta.changes===1) return ids;
+      }
+      throw Error('recovery cursor contention');
     },
     async getChunk(id, ordinal) {
       const row = await db.prepare('SELECT receipt_json FROM export_chunks WHERE job_id=? AND ordinal=?').bind(id,ordinal).first();

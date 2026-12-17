@@ -27,6 +27,7 @@ test('durable admission deduplicates and stale claims cannot publish', async () 
     seedAccess(db);
     db.exec(readFileSync(new URL('../../workers/core/migrations/0008_export_jobs.sql',import.meta.url),'utf8'));
     db.exec(readFileSync(new URL('../../workers/core/migrations/0009_export_page_intents.sql',import.meta.url),'utf8'));
+    db.exec(readFileSync(new URL('../../workers/core/migrations/0012_export_retention.sql',import.meta.url),'utf8'));
     let state=exportState(adapter(db));
     const input={principal:'owner',requestId:'req',bounds:{upper:3,experimentIds:['one']},fields:['id'],maxPages:4};
     const [job,duplicate]=await Promise.all([state.admit(input),state.admit(input)]);
@@ -61,6 +62,7 @@ test('old claimant cannot publish or contaminate the new claimant after source c
     seedAccess(sqlite);
     sqlite.exec(readFileSync(new URL('../../workers/core/migrations/0008_export_jobs.sql',import.meta.url),'utf8'));
     sqlite.exec(readFileSync(new URL('../../workers/core/migrations/0009_export_page_intents.sql',import.meta.url),'utf8'));
+    sqlite.exec(readFileSync(new URL('../../workers/core/migrations/0012_export_retention.sql',import.meta.url),'utf8'));
     const state=exportState(adapter(sqlite));
     const job=await state.admit({principal:'owner',requestId:'req',bounds:{upper:2,experimentIds:['one']},fields:['id'],maxPages:2});
     const old=await state.claim(job.id,'old',10,5);
@@ -94,6 +96,7 @@ test('new claimant reuses a committed old-fence page after the source changes', 
     seedAccess(sqlite);
     sqlite.exec(readFileSync(new URL('../../workers/core/migrations/0008_export_jobs.sql',import.meta.url),'utf8'));
     sqlite.exec(readFileSync(new URL('../../workers/core/migrations/0009_export_page_intents.sql',import.meta.url),'utf8'));
+    sqlite.exec(readFileSync(new URL('../../workers/core/migrations/0012_export_retention.sql',import.meta.url),'utf8'));
     const state=exportState(adapter(sqlite));
     const job=await state.admit({principal:'owner',requestId:'req',bounds:{upper:2,experimentIds:['one']},fields:['id'],maxPages:3});
     const old=await state.claim(job.id,'old',10,5);
@@ -122,6 +125,7 @@ test('takeover adopts the intent for an old-fence object without a receipt', asy
     seedAccess(sqlite);
     sqlite.exec(readFileSync(new URL('../../workers/core/migrations/0008_export_jobs.sql',import.meta.url),'utf8'));
     sqlite.exec(readFileSync(new URL('../../workers/core/migrations/0009_export_page_intents.sql',import.meta.url),'utf8'));
+    sqlite.exec(readFileSync(new URL('../../workers/core/migrations/0012_export_retention.sql',import.meta.url),'utf8'));
     const state=exportState(adapter(sqlite));
     const job=await state.admit({principal:'owner',requestId:'uncommitted',bounds:{upper:2,experimentIds:['one']},fields:['id'],maxPages:2});
     const old=await state.claim(job.id,'old',10,5);
@@ -147,7 +151,7 @@ test('restart after intent and before put retains bytes and cursor across takeov
   const sqlite=new DatabaseSync(':memory:');
   try {
     sqlite.exec('CREATE TABLE runs(run_id TEXT PRIMARY KEY)'); seedAccess(sqlite);
-    for (const migration of ['0008_export_jobs.sql','0009_export_page_intents.sql']) sqlite.exec(readFileSync(new URL(`../../workers/core/migrations/${migration}`,import.meta.url),'utf8'));
+    for (const migration of ['0008_export_jobs.sql','0009_export_page_intents.sql','0012_export_retention.sql']) sqlite.exec(readFileSync(new URL(`../../workers/core/migrations/${migration}`,import.meta.url),'utf8'));
     let state=exportState(adapter(sqlite)), time=11, reads=0, value=1;
     const job=await state.admit({principal:'owner',requestId:'intent',bounds:{experimentIds:['one']},fields:['id'],maxPages:2});
     const old=await state.claim(job.id,'old',10,5), records=new Map();
@@ -170,7 +174,7 @@ test('revocation between page read and intent write prevents storing rows', asyn
   const sqlite=new DatabaseSync(':memory:');
   try {
     sqlite.exec('CREATE TABLE runs(run_id TEXT PRIMARY KEY)'); seedAccess(sqlite);
-    for (const migration of ['0008_export_jobs.sql','0009_export_page_intents.sql']) sqlite.exec(readFileSync(new URL(`../../workers/core/migrations/${migration}`,import.meta.url),'utf8'));
+    for (const migration of ['0008_export_jobs.sql','0009_export_page_intents.sql','0012_export_retention.sql']) sqlite.exec(readFileSync(new URL(`../../workers/core/migrations/${migration}`,import.meta.url),'utf8'));
     const state=exportState(adapter(sqlite));
     const job=await state.admit({principal:'owner',requestId:'revoked',bounds:{experimentIds:['one']},fields:['id'],maxPages:1});
     const claim=await state.claim(job.id,'worker',10,10);
@@ -185,7 +189,7 @@ test('committed intents are removed and bounded owner cleanup tombstones expired
   const sqlite=new DatabaseSync(':memory:');
   try {
     sqlite.exec('CREATE TABLE runs(run_id TEXT PRIMARY KEY)'); seedAccess(sqlite);
-    for (const migration of ['0008_export_jobs.sql','0009_export_page_intents.sql']) sqlite.exec(readFileSync(new URL(`../../workers/core/migrations/${migration}`,import.meta.url),'utf8'));
+    for (const migration of ['0008_export_jobs.sql','0009_export_page_intents.sql','0012_export_retention.sql']) sqlite.exec(readFileSync(new URL(`../../workers/core/migrations/${migration}`,import.meta.url),'utf8'));
     const state=exportState(adapter(sqlite));
     const make=async requestId=>{const job=await state.admit({principal:'owner',requestId,bounds:{experimentIds:['one']},fields:['id'],maxPages:1}); const claim=await state.claim(job.id,'worker',10,10); await state.putIntent(job.id,0,JSON.stringify({fence:claim.fence,rows:['secret']}),'worker',claim.fence,11); return {job,claim};};
     const committed=await make('committed');
@@ -194,6 +198,7 @@ test('committed intents are removed and bounded owner cleanup tombstones expired
     assert.equal(await state.getIntent(committed.job.id,0),null);
     await state.commitChunk(committed.job.id,0,receipt,'worker',committed.claim.fence,11);
     const a=await make('abandoned-a'), b=await make('abandoned-b');
+    sqlite.exec("INSERT INTO export_retention SELECT id,20 FROM export_jobs");
     assert.equal(await state.abandonExpired('other',20,1),0);
     assert.equal(await state.abandonExpired('owner',19,1),0);
     assert.equal(await state.abandonExpired('owner',20,1),1);
@@ -218,11 +223,12 @@ test('abandonment invalidates delayed operations carrying a pre-expiry time', as
   const sqlite=new DatabaseSync(':memory:');
   try {
     sqlite.exec('CREATE TABLE runs(run_id TEXT PRIMARY KEY)'); seedAccess(sqlite);
-    for (const migration of ['0008_export_jobs.sql','0009_export_page_intents.sql']) sqlite.exec(readFileSync(new URL(`../../workers/core/migrations/${migration}`,import.meta.url),'utf8'));
+    for (const migration of ['0008_export_jobs.sql','0009_export_page_intents.sql','0012_export_retention.sql']) sqlite.exec(readFileSync(new URL(`../../workers/core/migrations/${migration}`,import.meta.url),'utf8'));
     const state=exportState(adapter(sqlite));
     const job=await state.admit({principal:'owner',requestId:'delayed',bounds:{experimentIds:['one']},fields:['id'],maxPages:1});
     const claim=await state.claim(job.id,'worker',10,10);
     await state.putIntent(job.id,0,JSON.stringify({fence:claim.fence}),'worker',claim.fence,11);
+    sqlite.prepare('INSERT INTO export_retention VALUES (?,20)').run(job.id);
     assert.equal(await state.abandonExpired('owner',20,1),1);
     await assert.rejects(state.assertClaim(job.id,'worker',claim.fence,11),/claim lost/);
     await assert.rejects(state.putIntent(job.id,0,'{}','worker',claim.fence,11),/claim lost/);
@@ -236,7 +242,7 @@ test('concurrent page reader adopts receipt committed before its intent write', 
   const sqlite=new DatabaseSync(':memory:');
   try {
     sqlite.exec('CREATE TABLE runs(run_id TEXT PRIMARY KEY)'); seedAccess(sqlite);
-    for (const migration of ['0008_export_jobs.sql','0009_export_page_intents.sql']) sqlite.exec(readFileSync(new URL(`../../workers/core/migrations/${migration}`,import.meta.url),'utf8'));
+    for (const migration of ['0008_export_jobs.sql','0009_export_page_intents.sql','0012_export_retention.sql']) sqlite.exec(readFileSync(new URL(`../../workers/core/migrations/${migration}`,import.meta.url),'utf8'));
     const state=exportState(adapter(sqlite));
     const job=await state.admit({principal:'owner',requestId:'concurrent',bounds:{experimentIds:['one']},fields:['id'],maxPages:1});
     const claim=await state.claim(job.id,'worker',10,10), records=new Map();
@@ -260,7 +266,7 @@ test('same-fence commit retries when another execution clears the intent', async
   const sqlite=new DatabaseSync(':memory:');
   try {
     sqlite.exec('CREATE TABLE runs(run_id TEXT PRIMARY KEY)'); seedAccess(sqlite);
-    for (const migration of ['0008_export_jobs.sql','0009_export_page_intents.sql']) sqlite.exec(readFileSync(new URL(`../../workers/core/migrations/${migration}`,import.meta.url),'utf8'));
+    for (const migration of ['0008_export_jobs.sql','0009_export_page_intents.sql','0012_export_retention.sql']) sqlite.exec(readFileSync(new URL(`../../workers/core/migrations/${migration}`,import.meta.url),'utf8'));
     const state=exportState(adapter(sqlite));
     const job=await state.admit({principal:'owner',requestId:'commit-race',bounds:{experimentIds:['one']},fields:['id'],maxPages:1});
     const claim=await state.claim(job.id,'worker',10,10);
