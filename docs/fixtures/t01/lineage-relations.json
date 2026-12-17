@@ -80,6 +80,10 @@
     {
       "error": null,
       "method": "GET",
+      "parameter_fields": [
+        "key",
+        "value"
+      ],
       "path": "/api/2.0/mlflow/runs/get",
       "request": [
         "run_id",
@@ -89,6 +93,17 @@
         "run"
       ],
       "retry": "read",
+      "run_info_fields": [
+        "artifact_uri",
+        "experiment_id",
+        "lifecycle_stage",
+        "run_id",
+        "run_name",
+        "run_uuid",
+        "start_time",
+        "status",
+        "user_id"
+      ],
       "status": 200
     },
     {
@@ -162,6 +177,17 @@
         "run"
       ],
       "retry": "create",
+      "run_info_fields": [
+        "artifact_uri",
+        "experiment_id",
+        "lifecycle_stage",
+        "run_id",
+        "run_name",
+        "run_uuid",
+        "start_time",
+        "status",
+        "user_id"
+      ],
       "status": 200
     },
     {

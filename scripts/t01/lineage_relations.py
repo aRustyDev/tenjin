@@ -115,7 +115,15 @@ def capture(base):
             require(code and body.get("message"), "incomplete error")
         row = dict(method=request.method, path=prefix + route, request=sorted(fields),
                    response=sorted(body), status=response.status_code, error=code, retry=ROUTES[key])
-        cases[json.dumps(row, sort_keys=True)] = row
+        case_key = json.dumps(row, sort_keys=True)
+        if response.status_code == 200 and route in ("runs/create", "runs/get"):
+            # Keep field names only. Input values and generated IDs stay private.
+            row["run_info_fields"] = sorted(body["run"]["info"])
+            if route == "runs/get":
+                params = body["run"]["data"]["params"]
+                require(len(params) == 1, "expected a single parameter")
+                row["parameter_fields"] = sorted(params[0])
+        cases[case_key] = row
         return response
 
     with patch.object(requests.Session, "send", record):
