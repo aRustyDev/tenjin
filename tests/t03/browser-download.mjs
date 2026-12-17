@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {spawn} from 'node:child_process';
 import {DatabaseSync} from 'node:sqlite';
 import {createServer} from 'node:http';
 import {readFile,rm,mkdtemp} from 'node:fs/promises';
@@ -12,11 +11,13 @@ import gateway from '../../workers/gateway/index.mjs';
 import core from '../../workers/core/index.mjs';
 import transfer from '../../workers/artifacts/transfer.mjs';
 import {startStorage} from '../p07/storage.mjs';
+import {openDevtools} from './chrome.mjs';
+import {devtoolsSession} from './browser-recovered.mjs';
 
 const root=new URL('../..',import.meta.url), read=p=>readFileSync(new URL(p,root),'utf8');
 const profile=await mkdtemp(join(tmpdir(),'tenjin-t03-download-'));
 const storage=await startStorage(), sqlite=new DatabaseSync(':memory:');
-let child,server,ws;
+let chrome,server,ws;
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 try {
   for(const path of ['schema.sql','tracking.sql','artifacts.sql','registry.sql','migrations/0004_local_transactions.sql','migrations/0005_lineage.sql']) sqlite.exec(read('workers/core/'+path));
@@ -44,15 +45,8 @@ try {
   sqlite.exec("DELETE FROM permissions WHERE credential_id='fixture' AND experiment_id='alpha' AND action='read'");
   assert.notEqual((await fetch(downloadUrl,{redirect:'manual'})).status,302);
   sqlite.exec("INSERT INTO permissions VALUES ('fixture','alpha','read')");
-  const browser=process.env.CHROME || '/Applications/Google Chrome Dev.app/Contents/MacOS/Google Chrome Dev';
-  child=spawn(browser,['--headless','--disable-gpu','--no-sandbox','--disable-background-networking','--remote-debugging-port=0',`--user-data-dir=${profile}`,'about:blank'],{stdio:'ignore'});
-  const active=join(profile,'DevToolsActivePort');
-  for(let i=0;i<100 && !existsSync(active);i++) await sleep(100);
-  const [port,browserPath]=(await readFile(active,'utf8')).trim().split('\n');
-  ws=new WebSocket(`ws://127.0.0.1:${port}${browserPath}`);await new Promise((resolve,reject)=>{ws.addEventListener('open',resolve,{once:true});ws.addEventListener('error',reject,{once:true});});
-  let next=0;const pending=new Map(),events=[];
-  ws.addEventListener('message',event=>{const msg=JSON.parse(event.data);if(msg.id){const promise=pending.get(msg.id);pending.delete(msg.id);if(msg.error)promise.reject(Error(msg.error.message));else promise.resolve(msg.result);}else events.push(msg);});
-  const command=(method,params={},sessionId)=>new Promise((resolve,reject)=>{const id=++next;pending.set(id,{resolve,reject});ws.send(JSON.stringify({id,method,params,...(sessionId?{sessionId}:{})}));});
+  ({chrome,ws}=await openDevtools(profile));
+  const {command,events}=devtoolsSession(ws);
   await command('Browser.setDownloadBehavior',{behavior:'allowAndName',downloadPath:profile,eventsEnabled:true});
   const {targetId}=await command('Target.createTarget',{url:'about:blank'});
   const {sessionId}=await command('Target.attachToTarget',{targetId,flatten:true});
@@ -69,7 +63,9 @@ try {
   assert.equal(createHash('sha256').update(downloaded).digest('hex'),createHash('sha256').update(expected).digest('hex'));
   console.log('PASS authenticated UI, Core and Transfer browser attachment download');
 } finally {
-  if(ws) ws.close();if(child){child.kill('SIGTERM');await new Promise(resolve=>child.once('exit',resolve));}
-  if(server)await new Promise(resolve=>server.close(resolve));sqlite.close();await storage.close();
-  await rm(profile,{recursive:true,force:true});
+  if(ws) ws.close();
+  try { if(chrome) await chrome.stop(); } finally {
+    if(server)await new Promise(resolve=>server.close(resolve));sqlite.close();await storage.close();
+    await rm(profile,{recursive:true,force:true});
+  }
 }

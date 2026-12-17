@@ -54,6 +54,16 @@ class DeploymentConfigTest(unittest.TestCase):
         self.assertNotEqual(core['name'], other_core['name'])
         self.assertNotEqual(gateway['name'], other_gateway['name'])
 
+    def test_local_caller_targets_private_gateway(self):
+        caller = deployed.caller_configuration(self.target, self.receipt)
+        self.assertEqual(caller['dev'], {'ip': '127.0.0.1'})
+        _, gateway = deployed.configurations(self.target, self.receipt)
+        self.assertEqual(caller['services'], [{'binding': 'GATEWAY',
+                          'service': gateway['name'], 'remote': True}])
+        self.assertFalse({'r2_buckets', 'd1_databases', 'queues', 'routes', 'triggers'} & caller.keys())
+        with self.assertRaises(ValueError):
+            deployed.caller_configuration(dict(self.target, r2_enabled=True), self.receipt)
+
 
 if __name__ == '__main__':
     unittest.main()

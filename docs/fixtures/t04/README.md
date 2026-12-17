@@ -90,3 +90,5 @@ bindings. It compares the browser bytes with the shared report and checks the
 recovered upload identity and object count remain unchanged. Set `CHROME` to the
 Chrome binary if needed. This is local evidence only; the UI uses a trusted
 fixture authentication binding.
+
+`node --test tests/t04/profile-pin-purge.test.mjs` composes local Gateway, Core, Transfer, Registry and two synthetic storage profiles. For each profile it uploads through the selected binding and exercises pin-before-purge and purge-before-pin through the Registry API and private purge primitive. These are ordered contention cases, not proof of simultaneous transactions or hosted R2 conditional deletion.
