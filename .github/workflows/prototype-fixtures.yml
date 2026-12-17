@@ -37,10 +37,12 @@ jobs:
       - name: Run transaction and lineage witnesses
         env:
           PYTHON: ${{ runner.temp }}/fixture-python/bin/python
+          CHROME: /usr/bin/google-chrome
         run: |
           MINIFLARE_MODULE="$(node -e "console.log(require.resolve('miniflare', { paths: [process.argv[1]] }))" "$RUNNER_TEMP/fixture-cf/node_modules/wrangler")"
           export MINIFLARE_MODULE
           node scripts/t02-d1/witness.mjs
+          node --test tests/t02-d1/deployed-fault.test.mjs
           node tests/t02/workerd.mjs
           node tests/t02/lineage.mjs
           node tests/t02-d1/scoped-search.mjs
@@ -48,14 +50,16 @@ jobs:
           node tests/t03/scoped-runs.mjs
           node tests/t04/sdk-abort.mjs
           node tests/t05/durable-state.mjs
+          node tests/t05/transport-projection.mjs
           node tests/t06/r2-restart.mjs
           node tests/t06/workflow-runtime.mjs
           node tests/t06/private-access-runtime.mjs
+          "$PYTHON" -B -m unittest discover -s tests/t02-d1 -p 'test_*.py' -v
       - name: Run prototype fixtures
         env:
           CHROME: /usr/bin/google-chrome
         run: |
-          node --test tests/t03/ui.test.mjs tests/t04/profile.test.mjs tests/t04/publication-recovery.test.mjs tests/t04/r2-attachment.test.mjs tests/t04/external-registry.test.mjs tests/t04/purge-recovery.test.mjs tests/t06/local-workflow.test.mjs tests/t06/durable-state.test.mjs tests/t06/private-access.test.mjs
+          node --test tests/t03/ui.test.mjs tests/t03/browser-recovered.test.mjs tests/t04/profile.test.mjs tests/t04/publication-recovery.test.mjs tests/t04/r2-attachment.test.mjs tests/t04/external-registry.test.mjs tests/t04/purge-recovery.test.mjs tests/t06/local-workflow.test.mjs tests/t06/durable-state.test.mjs tests/t06/private-access.test.mjs
           node tests/t03/browser-hydration.mjs
           node tests/t03/browser-download.mjs
           "$RUNNER_TEMP/fixture-python/bin/python" -B -m unittest discover -s tests/t04 -p 'test_sdk_source_revision.py' -v

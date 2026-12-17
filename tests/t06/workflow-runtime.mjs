@@ -26,6 +26,7 @@ try {
   await db.batch(base.match(/\s*(?:CREATE TRIGGER\b[\s\S]*?\bEND|[^;]+);/g).map(s=>db.prepare(s)));
   const schema=await readFile('workers/core/migrations/0008_export_jobs.sql','utf8');
   await db.batch(schema.match(/\s*(?:CREATE TRIGGER\b[\s\S]*?\bEND|[^;]+);/g).map(s=>db.prepare(s)));
+  await db.prepare(await readFile('workers/core/migrations/0009_export_page_intents.sql','utf8')).run();
   await db.prepare('CREATE TABLE fixture_faults (job_id TEXT PRIMARY KEY)').run();
   await db.prepare('CREATE TABLE fixture_revocations (job_id TEXT PRIMARY KEY)').run();
   await db.prepare('CREATE TABLE fixture_cas_revocations (job_id TEXT PRIMARY KEY)').run();

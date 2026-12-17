@@ -14,6 +14,7 @@ try {
     'workers/core/registry.sql','workers/core/migrations/0004_local_transactions.sql']) await execute(path);
   await db.prepare("INSERT INTO registry_events VALUES ('historical','registered_model.created','{}')").run();
   await execute('workers/core/migrations/0007_hook_receipts.sql');
+  await execute('workers/core/migrations/0011_hook_transport_projection.sql');
   assert.equal(await db.prepare("SELECT * FROM hook_event_snapshots WHERE event_id='historical'").first(),null);
   await db.prepare("INSERT INTO webhook_subscriptions VALUES ('a',1,'registered_model.created',1),('b',1,'registered_model.created',1)").run();
   await db.prepare("INSERT INTO registered_models(name,created_at,actor_id) VALUES ('model',1,'fixture')").run();

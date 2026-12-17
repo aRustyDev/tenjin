@@ -23,7 +23,7 @@ export async function claim(db, id, now, until) {
   assertId(id);
   if (!Number.isSafeInteger(now) || !Number.isSafeInteger(until) || until <= now) throw new TypeError('invalid lease');
   return await db.prepare(`UPDATE hook_receipts SET fence=fence+1, lease_until=?
-    WHERE delivery_id=? AND outcome='pending' AND lease_until<=? AND EXISTS (
+    WHERE delivery_id=? AND transport_scope IS NULL AND outcome='pending' AND lease_until<=? AND EXISTS (
       SELECT 1 FROM webhook_subscriptions s WHERE s.id=subscription_id
       AND s.revision=subscription_revision AND s.enabled=1 AND s.revision=(
         SELECT max(x.revision) FROM webhook_subscriptions x WHERE x.id=s.id))
@@ -33,7 +33,7 @@ export async function settle(db, id, fence, now, outcome) {
   assertId(id);
   if (!Number.isSafeInteger(fence) || fence < 1 || !Number.isSafeInteger(now) || !['pending','success','failed'].includes(outcome)) throw new TypeError('invalid settlement');
   const row = await db.prepare(`UPDATE hook_receipts SET outcome=?,lease_until=0
-    WHERE delivery_id=? AND outcome='pending' AND fence=? AND lease_until>?
+    WHERE delivery_id=? AND transport_scope IS NULL AND outcome='pending' AND fence=? AND lease_until>?
     RETURNING outcome`).bind(outcome,id,fence,now).first();
   return row !== null;
 }
@@ -47,6 +47,30 @@ export async function deadLetter(db, id, fence, now) {
   assertId(id);
   if (!Number.isSafeInteger(fence) || fence < 1 || !Number.isSafeInteger(now)) throw new TypeError('invalid dead-letter claim');
   const row = await db.prepare(`UPDATE hook_receipts SET outcome='exhausted', lease_until=0
-    WHERE delivery_id=? AND outcome='pending' AND fence=? AND lease_until>? RETURNING outcome`).bind(id,fence,now).first();
+    WHERE delivery_id=? AND transport_scope IS NULL AND outcome='pending' AND fence=? AND lease_until>? RETURNING outcome`).bind(id,fence,now).first();
+  return row !== null;
+}
+
+// These private functions require a caller that has authenticated the transport
+// scope and read a committed authoritative attempt receipt. A queue hint or an
+// unauthenticated callback is not a settlement receipt.
+export async function bindTransport(db, scope, id, event, subscription, revision, generation = 0) {
+  assertId(scope); assertId(id); assertId(event); assertId(subscription);
+  if (!Number.isSafeInteger(revision) || revision < 1 || !Number.isSafeInteger(generation) || generation < 0) throw new TypeError('invalid identity');
+  const row = await db.prepare(`UPDATE hook_receipts SET transport_scope=?
+    WHERE delivery_id=? AND event_id=? AND subscription_id=? AND subscription_revision=? AND generation=?
+      AND ((transport_scope IS NULL AND outcome='pending' AND fence=0 AND lease_until=0) OR transport_scope=?) RETURNING delivery_id`)
+    .bind(scope,id,event,subscription,revision,generation,scope).first();
+  return row !== null;
+}
+
+export async function projectSettlement(db, scope, id, event, subscription, revision, generation, epoch, outcome) {
+  assertId(scope); assertId(id); assertId(event); assertId(subscription);
+  if (!Number.isSafeInteger(revision) || revision < 1 || !Number.isSafeInteger(generation) || generation < 0 ||
+      !Number.isSafeInteger(epoch) || epoch < 1 || !['pending','success','failed','exhausted'].includes(outcome)) throw new TypeError('invalid transport receipt');
+  const row = await db.prepare(`UPDATE hook_receipts SET outcome=?,transport_epoch=?
+    WHERE transport_scope=? AND delivery_id=? AND event_id=? AND subscription_id=? AND subscription_revision=? AND generation=?
+      AND ((outcome='pending' AND transport_epoch<?) OR (transport_epoch=? AND outcome=?))
+    RETURNING outcome`).bind(outcome,epoch,scope,id,event,subscription,revision,generation,epoch,epoch,outcome).first();
   return row !== null;
 }

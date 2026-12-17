@@ -23,7 +23,7 @@ test('private Core admission and stream recheck each scoped grant and credential
   const sqlite=new DatabaseSync(':memory:');
   try {
     sqlite.exec("CREATE TABLE runs(run_id TEXT PRIMARY KEY,experiment_id TEXT NOT NULL,user_id TEXT NOT NULL,start_time INTEGER NOT NULL,run_name TEXT NOT NULL); INSERT INTO runs VALUES ('run-a','one','private-a',1,'A'),('run-neighbor','three','private-neighbor',2,'B'),('run-delete','two','private-c',3,'C');");
-    for(const file of ['workers/core/schema.sql','workers/core/migrations/0008_export_jobs.sql']) sqlite.exec(readFileSync(file,'utf8'));
+    for(const file of ['workers/core/schema.sql','workers/core/migrations/0008_export_jobs.sql','workers/core/migrations/0009_export_page_intents.sql']) sqlite.exec(readFileSync(file,'utf8'));
     const digest=t=>createHash('sha256').update(t).digest('hex');
     const owner='fixture-owner-token-123456', neighbor='fixture-neighbor-token-123';
     sqlite.prepare('INSERT INTO credentials VALUES (?,?,0,?)').run('owner',digest(owner),100);

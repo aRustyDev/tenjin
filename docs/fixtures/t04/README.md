@@ -38,7 +38,7 @@ and reconciles one available generation. The download presigner test inspects
 the requested attachment disposition offline. Neither test uses live R2.
 
 This is partial T04 evidence. Exact-generation purge deletion and recovery,
-a browser download using the shared report, and hosted R2 and observability
+and hosted R2 and observability
 evidence remain open. The profiles test uses
 synthetic local storage, and the SDK test uses the legacy local binding.
 
@@ -76,3 +76,17 @@ repository. These references are caller-resolved and carry no stock SDK
 compatibility claim. HTTPS references use its generic HTTP repository.
 Hugging Face paths therefore need separate client/provider qualification
 before making an SDK compatibility claim.
+
+## Joined local SDK profile witness
+
+The SDK abort fixture uses the shared synthetic report for both `model-weights`
+and `run-artifacts`. For each profile it injects a publication failure after
+storage completion, checks the SDK abort and private reconciliation, then uses
+the stock SDK to download and compare the report bytes. It uses disposable local
+D1, two loopback storage bindings and the profile column from migration 0006;
+it does not run the complete Registry migration or use hosted storage. The joined fixture then opens the local runs UI in headless Chrome and downloads the
+model-weights report through the same Gateway, Core, Transfer, D1 and storage
+bindings. It compares the browser bytes with the shared report and checks the
+recovered upload identity and object count remain unchanged. Set `CHROME` to the
+Chrome binary if needed. This is local evidence only; the UI uses a trusted
+fixture authentication binding.
