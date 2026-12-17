@@ -117,6 +117,17 @@ try {
     }
     if (status.status!=='complete') {
       console.log(`BLOCKED local Workflow did not complete within 15 seconds after runtime restart (status ${status.status})`);
+      // Diagnose the persisted checkpoint without nudging the Workflow or
+      // granting a replacement lease. Keep identifiers and page bodies private.
+      const current=await state.get(job.id);
+      const second=await state.getChunk(job.id,1);
+      console.log(JSON.stringify({ledgerStatus:current.status,
+        leaseActive:current.claimExpires>Math.floor(Date.now()/1000),
+        sameFence:current.fence===original.fence,
+        firstCount:(await state.getChunk(job.id,0))?.count ?? 0,
+        secondCommitted:second!==null,
+        secondIntentPending:(await state.getIntent(job.id,1))!==null,
+      }));
       process.exitCode=2;
     } else {
       assert.equal((await exportState(db).get(job.id)).status,'ready');
