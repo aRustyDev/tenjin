@@ -16,9 +16,9 @@ const files=['tests/t06/workflow-worker.mjs','workers/core/export-state.mjs','wo
 const modules=Object.fromEntries(await Promise.all(files.map(async file=>[file,{type:'esm',contents:await readFile(file,'utf8') }])));
 const directory=await mkdtemp(join(tmpdir(),'tenjin-workflow-restart-'));
 const token='fixture-workflow-owner-token-123456';
-const config={resourcePersistencePath:directory,workers:[
-  {config:{name:'t06-workflow',compatibilityDate:'2026-12-06',manifest:{mainModule:files[0],modules},exports:{ExportFixture:{type:'workflow',name:'t06-export-workflow'}},env:{DB:{type:'d1',id:'t06-wf-db'},EXPORTS:{type:'r2',name:'t06-wf-r2'},CORE:{type:'worker',worker:'core'},FIXTURE_BEARER:{type:'text',value:`Bearer ${token}`}}}},
-  {config:{name:'core',compatibilityDate:'2026-12-06',manifest:{mainModule:files[5],modules},env:{DB:{type:'d1',id:'t06-wf-db'}}}},
+const config={host:'127.0.0.1',resourcePersistencePath:directory,workers:[
+  {config:{name:'t06-workflow',compatibilityDate:'2026-12-06',manifest:{mainModule:'tests/t06/workflow-worker.mjs',modules},exports:{ExportFixture:{type:'workflow',name:'t06-export-workflow'}},env:{DB:{type:'d1',id:'t06-wf-db'},EXPORTS:{type:'r2',name:'t06-wf-r2'},CORE:{type:'worker',worker:'core'},FIXTURE_BEARER:{type:'text',value:`Bearer ${token}`}}}},
+  {config:{name:'core',compatibilityDate:'2026-12-06',manifest:{mainModule:'tests/t06/access-core-worker.mjs',modules},env:{DB:{type:'d1',id:'t06-wf-db'}}}},
 ]};
 let mf;
 try {
@@ -38,6 +38,7 @@ try {
   await db.prepare("WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<101) INSERT INTO runs SELECT 'allowed-'||n,'one','private',n,'A' FROM ids").run();
   const core=await mf.getWorker('core');
   const admission=await core.fetch(new Request('https://core.internal/internal/export/admit',{method:'POST',headers:{authorization:`Bearer ${token}`,'content-type':'application/json'},body:JSON.stringify({requestId:'restart',bounds:{experimentIds:['one']},fields:['id'],maxPages:3})}));
+  assert.equal(admission.status,200,'local Core admission failed');
   const job=await admission.json();
   let worker=await mf.getWorker('t06-workflow');
   const url=`http://local.test/?id=${job.id}`;
