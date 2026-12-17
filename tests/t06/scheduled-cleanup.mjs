@@ -37,8 +37,8 @@ async function seed(principal,requestId,ttl) {
 try {
   await start();
   await db.prepare('CREATE TABLE runs(run_id TEXT PRIMARY KEY)').run();
-  for(const file of ['schema','migrations/0008_export_jobs','migrations/0009_export_page_intents']){
-    const sql=await readFile('workers/core/'+file+'.sql','utf8');
+  for(const file of ['schema','migrations/0008_export_jobs','migrations/0009_export_page_intents','migrations/0012_export_retention']){
+    const sql=(await readFile('workers/core/'+file+'.sql','utf8')).replace(/^\s*--.*$/gm,'');
     await db.batch(sql.match(/\s*(?:CREATE TRIGGER\b[\s\S]*?\bEND|[^;]+);/g).map(s=>db.prepare(s)));
   }
   for(const principal of ['fixture-owner','other']){
@@ -50,8 +50,15 @@ try {
   const active=await seed('fixture-owner','live',500), foreign=await seed('other','other',10);
   const recovered=await seed('fixture-owner','recovered',10);
   assert.ok(await state.claim(recovered.id,'new',120,500));
+  // A lease expiring is insufficient to abandon an export. Only the fixture
+  // owner sets retention. Protect unconfigured jobs even after a cold start.
+  const unconfigured=await seed('fixture-owner','no-deadline',10);
+  for(const [job,deadline] of [[first,110],[second,111],[active,110],[foreign,110],[recovered,125]]) {
+    await db.prepare('INSERT INTO export_retention(job_id,abandon_after) VALUES (?,?)').bind(job.id,deadline).run();
+  }
   await tick(169);
   assert.equal(await abandoned(),0);
+  // Both deadlines have passed. The one-row limit must leave the second job intact.
   await tick(180);
   assert.equal(await abandoned(),1);
   assert.equal(await state.getIntent(first.id,0),null);
@@ -66,9 +73,11 @@ try {
     assert.equal(await state.claim(job.id,'late',250,500),null);
     await assert.rejects(state.assertClaim(job.id,'original',job.fence,101),/claim lost/);
   }
-  for(const job of [active,foreign,recovered]) assert.equal(await state.getIntent(job.id,0),'{}');
+  for(const job of [active,foreign,recovered,unconfigured]) assert.equal(await state.getIntent(job.id,0),'{}');
   assert.equal((await state.get(recovered.id)).claimOwner,'new');
-  console.log('PASS local scheduled batches, grace, restart, duplicate tick, stale fencing and protected neighbors');
+  assert.ok(await state.claim(unconfigured.id,'resumed',250,500));
+  assert.equal(await state.getIntent(unconfigured.id,0),'{}');
+  console.log('PASS explicit retention, grace, restart, duplicate tick, stale fencing and recovery without a deadline');
 } finally {
   try {await mf?.dispose();} finally {await rm(directory,{recursive:true,force:true});}
 }
