@@ -55,7 +55,7 @@ export function startChrome(args, {browser=process.env.CHROME || '/Applications/
   return {child,closed,stop,get error(){return error;}};
 }
 export async function openDevtools(profile, options={}) {
-  const timeout=options.timeout ?? 10000;
+  const timeout=options.timeout ?? 30000;
   const chrome=startChrome(['--headless','--disable-gpu','--no-sandbox','--disable-background-networking','--remote-debugging-port=0',`--user-data-dir=${profile}`,'about:blank'],{stdio:'ignore',...options});
   try {
     const deadline=Date.now()+timeout;
