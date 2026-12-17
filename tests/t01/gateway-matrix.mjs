@@ -125,11 +125,28 @@ try {
       .bind(run_id,'lost-reply').all();
     assert.deepEqual(rows.results, [metric ? {value:1.5,timestamp:1000,step:7} : {value:'accepted'}]);
   }
+  const createExperiment = '/api/2.0/mlflow/experiments/create';
+  const lookupExperiment = '/api/2.0/mlflow/experiments/get-by-name';
+  let created, creates = 0, lookups = 0;
+  let originFailed = false;
   const server = createServer(async (req, res) => {
     try {
-      assert.equal(req.method,'POST');
-      assert.ok(targets.has(req.url));
       assert.equal(req.headers.authorization,'Bearer '+token);
+      const url = new URL(req.url, 'http://localhost');
+      if (req.method === 'GET' && url.pathname === lookupExperiment) {
+        lookups++;
+        assert.ok(created);
+        assert.equal(url.searchParams.get('experiment_name'),'lost-create');
+        const response = await api.fetch(new Request(url, {headers:{authorization:req.headers.authorization}}));
+        assert.equal(response.status,200);
+        const result = await response.json();
+        assert.equal(result.experiment.experiment_id,created);
+        res.writeHead(200,{'content-type':'application/json'});
+        return res.end(JSON.stringify(result));
+      }
+      assert.equal(req.method,'POST');
+      assert.ok(targets.has(req.url) || req.url === createExperiment);
+      if (req.url === createExperiment) creates++;
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
       const raw = Buffer.concat(chunks);
@@ -141,6 +158,12 @@ try {
       }));
       assert.equal(saved.status,200);
       const body = await saved.text();
+      if (req.url === createExperiment) {
+        created = JSON.parse(body).experiment_id;
+        const rows = await db.prepare('SELECT experiment_id FROM experiments WHERE name=?').bind('lost-create').all();
+        assert.deepEqual(rows.results,[{experiment_id:created}]);
+        return res.destroy();
+      }
       seen.set(req.url,{raw,count:(previous?.count ?? 0)+1});
       if (!previous) {
         await assertCommitted(targets.get(req.url));
@@ -149,6 +172,9 @@ try {
       res.writeHead(200,{'content-type':'application/json'});
       res.end(body);
     } catch {
+      // The SDK expects a failed create. A failed fixture assertion must
+      // still fail the test, even if the scoped lookup subsequently works.
+      originFailed = true;
       res.writeHead(400);
       res.end();
     }
@@ -164,6 +190,16 @@ try {
     const done = once(child,'close');
     child.stdin.end(JSON.stringify({port:server.address().port,token,run_id}));
     assert.equal((await done)[0],0,'stock SDK committed-write recovery failed');
+    assert.equal(originFailed,false,'unexpected local origin failure');
+    assert.equal(creates,1);
+    assert.equal(lookups,1);
+    assert.ok(created);
+    await db.prepare("DELETE FROM permissions WHERE credential_id='fixture' AND experiment_id=? AND action='read'").bind(created).run();
+    const hidden = await api.fetch(new Request('http://localhost'+lookupExperiment+'?experiment_name=lost-create',
+      {headers:{authorization:'Bearer '+token}}));
+    assert.equal(hidden.status,404);
+    assert.ok(!(await hidden.text()).includes(created));
+    evidence.find(row=>row.path===createExperiment).lostResponse = {creates,lookups,afterRevocation:hidden.status};
     for (const [path, table] of targets) {
       assert.equal(seen.get(path)?.count, 2, path);
       await assertCommitted(table);
