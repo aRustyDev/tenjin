@@ -25,7 +25,7 @@ export class ExportFixture extends WorkflowEntrypoint {
         const write=await this.env.DB.prepare('INSERT OR IGNORE INTO fixture_final_faults (job_id,phase) VALUES (?,?)').bind(id,phase).run();
         if (write.meta.changes===1) throw Error(`injected finalization failure ${phase}`);
       };
-      const result=await runExport(id,{state:ledger,reader,objects:r2Objects(this.env.EXPORTS),claim:{owner,fence:acquired.fence},clock},{pageStep:(ordinal,fn)=>step.do(`export-page-${ordinal}`,{retries:{limit:2,delay:'1 second',backoff:'constant'}},fn),finalStep:fn=>step.do('finalize-export',{retries:{limit:2,delay:'1 second',backoff:'constant'}},fn),beforeReady:()=>injectFinal('before-ready'),afterReady:()=>injectFinal('after-ready'),beforeReadyCas:async()=>{
+      const result=await runExport(id,{state:ledger,reader,objects:r2Objects(this.env.EXPORTS),claim:{owner,fence:acquired.fence},clock},{pageStep:(ordinal,fn)=>step.do(`export-page-${ordinal}`,{retries:{limit:2,delay:this.env.RETRY_DELAY || '1 second',backoff:'constant'}},fn),finalStep:fn=>step.do('finalize-export',{retries:{limit:2,delay:'1 second',backoff:'constant'}},fn),beforeReady:()=>injectFinal('before-ready'),afterReady:()=>injectFinal('after-ready'),beforeReadyCas:async()=>{
         const revoke=await this.env.DB.prepare('SELECT job_id FROM fixture_cas_revocations WHERE job_id=?').bind(id).first();
         if (revoke) await this.env.DB.prepare("DELETE FROM permissions WHERE credential_id='owner' AND experiment_id='one' AND action='export'").run();
       },afterChunkPut:async (ordinal) => {
@@ -61,6 +61,7 @@ export default {
       catch { const existing=await ctx.exports.ExportFixture.get(id); await existing.status(); }
     }
     const instance=await ctx.exports.ExportFixture.get(id);
+    if (request.method==='PATCH') { await instance.pause(); await instance.resume(); }
     return Response.json(await instance.status());
   },
 };
