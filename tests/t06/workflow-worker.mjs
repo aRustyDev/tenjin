@@ -3,11 +3,16 @@ import {WorkflowEntrypoint} from 'cloudflare:workers';
 import {exportState} from '../../workers/core/export-state.mjs';
 import {runExport} from '../../workers/export/local-workflow.mjs';
 import {r2Objects} from '../../workers/export/r2-objects.mjs';
+import {scheduledRecovery} from '../../workers/export/scheduled-recovery.mjs';
 import {privateExportReader} from '../../workers/export/private-access.mjs';
 
 export class ExportFixture extends WorkflowEntrypoint {
   async run(event, step) {
     const id=event.payload.jobId;
+      if (this.env.FAIL_ONCE === 'yes') {
+        const fault=await this.env.DB.prepare('DELETE FROM fixture_terminal_fault WHERE job_id=?').bind(id).run();
+        if (fault.meta.changes===1) throw Error('fixture terminal failure');
+      }
       const ledger=exportState(this.env.DB);
       const clock=()=>Math.floor(Date.now()/1000);
       const existing=await ledger.get(id);
@@ -37,6 +42,17 @@ export class ExportFixture extends WorkflowEntrypoint {
 }
 
 export default {
+  async scheduled(event, env, ctx) {
+    if (event.cron !== '* * * * *' || !Number.isSafeInteger(event.scheduledTime)) throw Error('unexpected scheduled event');
+    await scheduledRecovery({state:exportState(env.DB),principal:'owner',now:Math.floor(event.scheduledTime/1000),limit:10,start:async id=>{
+      try { await ctx.exports.ExportFixture.create({id,params:{jobId:id}}); }
+      catch {
+        const instance=await ctx.exports.ExportFixture.get(id);
+        const status=await instance.status();
+        if (status.status==='errored' || status.status==='terminated') await instance.restart();
+      }
+    }});
+  },
   async fetch(request,_env,ctx) {
     const id=new URL(request.url).searchParams.get('id');
     if (!id) return new Response('missing id',{status:400});

@@ -10,7 +10,7 @@ import {privateExportReader} from '../../workers/export/private-access.mjs';
 import {createHash} from 'node:crypto';
 if (!process.env.MINIFLARE_MODULE || process.env.TENJIN_R2_LIVE !== '0') throw Error('local Miniflare and TENJIN_R2_LIVE=0 required');
 const {Miniflare}=await import(pathToFileURL(process.env.MINIFLARE_MODULE).href);
-const paths=['tests/t06/workflow-worker.mjs','workers/core/export-state.mjs','workers/export/local-workflow.mjs','workers/export/r2-objects.mjs','workers/export/private-access.mjs','tests/t06/access-core-worker.mjs','workers/core/export-access.mjs'];
+const paths=['tests/t06/workflow-worker.mjs','workers/core/export-state.mjs','workers/export/scheduled-recovery.mjs','workers/export/local-workflow.mjs','workers/export/r2-objects.mjs','workers/export/private-access.mjs','tests/t06/access-core-worker.mjs','workers/core/export-access.mjs'];
 const modules=Object.fromEntries(await Promise.all(paths.map(async path=>[path,{type:'esm',contents:await readFile(path,'utf8') }])));
 const directory=await mkdtemp(join(tmpdir(),'tenjin-export-workflow-'));
 let mf;
@@ -27,6 +27,7 @@ try {
   const schema=await readFile('workers/core/migrations/0008_export_jobs.sql','utf8');
   await db.batch(schema.match(/\s*(?:CREATE TRIGGER\b[\s\S]*?\bEND|[^;]+);/g).map(s=>db.prepare(s)));
   await db.prepare(await readFile('workers/core/migrations/0009_export_page_intents.sql','utf8')).run();
+  await db.batch((await readFile('workers/core/migrations/0012_export_retention.sql','utf8')).replace(/^--.*$/gm,'').split(';').filter(s=>s.trim()).map(s=>db.prepare(s)));
   await db.prepare('CREATE TABLE fixture_faults (job_id TEXT PRIMARY KEY)').run();
   await db.prepare('CREATE TABLE fixture_revocations (job_id TEXT PRIMARY KEY)').run();
   await db.prepare('CREATE TABLE fixture_cas_revocations (job_id TEXT PRIMARY KEY)').run();

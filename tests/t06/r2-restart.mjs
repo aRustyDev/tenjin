@@ -34,6 +34,7 @@ try {
   const schema=await readFile(new URL('../../workers/core/migrations/0008_export_jobs.sql',import.meta.url),'utf8');
   await db.batch(schema.match(/\s*(?:CREATE TRIGGER\b[\s\S]*?\bEND|[^;]+);/g).map(s=>db.prepare(s)));
   await db.prepare(await readFile('workers/core/migrations/0009_export_page_intents.sql','utf8')).run();
+  await db.batch((await readFile('workers/core/migrations/0012_export_retention.sql','utf8')).replace(/^--.*$/gm,'').split(';').filter(s=>s.trim()).map(s=>db.prepare(s)));
   job = await ledger.admit({principal:'owner',requestId:'req',bounds:{upper:2,experimentIds:['one']},fields:['id'],maxPages:3});
   const acquired = await ledger.claim(job.id,'worker',100,100);
   const claim = {owner:'worker', fence:acquired.fence};

@@ -17,8 +17,8 @@ try {
   ]});
   const db=await mf.getD1Database('DB','core');
   await db.prepare('CREATE TABLE runs(run_id TEXT PRIMARY KEY,experiment_id TEXT NOT NULL,user_id TEXT NOT NULL,start_time INTEGER NOT NULL,run_name TEXT NOT NULL)').run();
-  for(const file of ['workers/core/schema.sql','workers/core/migrations/0008_export_jobs.sql','workers/core/migrations/0009_export_page_intents.sql']) {
-    const sql=await readFile(file,'utf8');
+  for(const file of ['workers/core/schema.sql','workers/core/migrations/0008_export_jobs.sql','workers/core/migrations/0009_export_page_intents.sql','workers/core/migrations/0012_export_retention.sql']) {
+    const sql=(await readFile(file,'utf8')).replace(/^\s*--.*$/gm,'');
     await db.batch(sql.match(/\s*(?:CREATE TRIGGER\b[\s\S]*?\bEND|[^;]+);/g).map(s=>db.prepare(s)));
   }
   await db.prepare("INSERT INTO runs VALUES ('one-run','one','private',1,'A'),('neighbor-run','neighbor','secret',2,'B'),('old-max','one','old',3,'C')").run();

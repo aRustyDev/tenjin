@@ -4,6 +4,7 @@
     "workers/core/migrations/0007_hook_receipts.sql",
     "workers/core/migrations/0008_export_jobs.sql",
     "workers/core/migrations/0009_export_page_intents.sql",
-    "workers/core/migrations/0011_hook_transport_projection.sql"
+    "workers/core/migrations/0011_hook_transport_projection.sql",
+    "workers/core/migrations/0012_export_retention.sql"
   ]
 }

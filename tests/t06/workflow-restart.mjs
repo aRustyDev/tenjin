@@ -12,7 +12,7 @@ if (!process.env.MINIFLARE_MODULE || process.env.TENJIN_R2_LIVE!=='0') throw Err
 const {Miniflare}=await import(pathToFileURL(process.env.MINIFLARE_MODULE).href);
 const takeover=process.argv[2]==='--takeover';
 assert.equal(process.argv.length,takeover ? 3 : 2);
-const files=['tests/t06/workflow-worker.mjs','workers/core/export-state.mjs','workers/export/local-workflow.mjs','workers/export/r2-objects.mjs','workers/export/private-access.mjs','tests/t06/access-core-worker.mjs','workers/core/export-access.mjs'];
+const files=['tests/t06/workflow-worker.mjs','workers/core/export-state.mjs','workers/export/scheduled-recovery.mjs','workers/export/local-workflow.mjs','workers/export/r2-objects.mjs','workers/export/private-access.mjs','tests/t06/access-core-worker.mjs','workers/core/export-access.mjs'];
 const modules=Object.fromEntries(await Promise.all(files.map(async file=>[file,{type:'esm',contents:await readFile(file,'utf8') }])));
 const directory=await mkdtemp(join(tmpdir(),'tenjin-workflow-restart-'));
 const token='fixture-workflow-owner-token-123456';
@@ -25,8 +25,8 @@ try {
   mf=new Miniflare(config);
   let db=await mf.getD1Database('DB','t06-workflow');
   await db.prepare('CREATE TABLE runs(run_id TEXT PRIMARY KEY,experiment_id TEXT NOT NULL,user_id TEXT NOT NULL,start_time INTEGER NOT NULL,run_name TEXT NOT NULL)').run();
-  for (const file of ['workers/core/schema.sql','workers/core/migrations/0008_export_jobs.sql','workers/core/migrations/0009_export_page_intents.sql']) {
-    const sql=await readFile(file,'utf8');
+  for (const file of ['workers/core/schema.sql','workers/core/migrations/0008_export_jobs.sql','workers/core/migrations/0009_export_page_intents.sql','workers/core/migrations/0012_export_retention.sql']) {
+    const sql=(await readFile(file,'utf8')).replace(/^\s*--.*$/gm,'');
     await db.batch(sql.match(/\s*(?:CREATE TRIGGER\b[\s\S]*?\bEND|[^;]+);/g).map(s=>db.prepare(s)));
   }
   await db.prepare('CREATE TABLE fixture_faults(job_id TEXT PRIMARY KEY)').run();

@@ -36,6 +36,16 @@ def fault_configuration(target, receipt, model):
     return core, fault, gateway
 
 
+def caller_configuration(target, receipt):
+    """Local-only caller for the private deployed Gateway service binding."""
+    _, gateway = configurations(target, receipt)
+    return {'name': 'tenjin-t02-caller-' + target['database_id'].replace('-', ''),
+            'account_id': target['account_id'], 'compatibility_date': '2026-12-06',
+            'dev': {'ip': '127.0.0.1'},
+            'main': str(runner.ROOT / 'workers/t02-caller/index.mjs'),
+            'services': [{'binding': 'GATEWAY', 'service': gateway['name'], 'remote': True}]}
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--config', type=Path, required=True)
@@ -50,6 +60,7 @@ def main():
     else:
         core, gateway = configurations(target, receipt)
         configs = [('core.json', core), ('gateway.json', gateway)]
+    configs.append(('caller.json', caller_configuration(target, receipt)))
     args.output_directory.mkdir(mode=0o700, parents=False, exist_ok=False)
     for name, config in configs:
         path = args.output_directory / name
@@ -57,7 +68,7 @@ def main():
             json.dump(config, output, indent=2)
             output.write('\n')
         path.chmod(0o600)
-    print('Prepared private deployment configurations; no resources created.')
+    print('Prepared private Worker configurations and a local-only caller; no resources created.')
 
 
 if __name__ == '__main__':

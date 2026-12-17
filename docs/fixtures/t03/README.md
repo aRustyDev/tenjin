@@ -15,3 +15,5 @@ Run `node tests/t03/browser-hydration.mjs` and `node tests/t03/browser-download.
 The AUTH binding is synthetic and must return a session-bound `x-csrf-token` and an authenticated scoped credential. No Access validation or deployed session integration is provided. The download route accepts HTTPS Transfer URLs, with an explicit loopback-only override for this local fixture. It fails closed when Transfer requires headers, because a browser redirect cannot attach them. A secure header-capable browser delivery path remains open.
 
 T03 remains open. A real Access verifier, deployed observability, and full pinned MLflow search and sorting parity require further work. Local results do not qualify hosted behavior.
+
+All three Chrome entry points share bounded startup and termination. A missing browser, stalled DevTools startup, dropped connection, unresponsive command, and termination escalation are covered by `node --test tests/t03/browser-recovered.test.mjs`. These are local fixture reliability checks.
