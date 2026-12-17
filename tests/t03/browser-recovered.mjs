@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {spawn} from 'node:child_process';
 import {readFile,rm,mkdtemp} from 'node:fs/promises';
-import {existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
@@ -35,6 +34,22 @@ export function devtoolsSession(ws) {
   return {command,events};
 }
 
+// Chrome can publish the file before the endpoint line is complete.
+export async function waitForDevTools(read, checkProcess, pause, attempts=300) {
+  for (let attempt=0; attempt<attempts; attempt++) {
+    checkProcess();
+    let lines;
+    try { lines=await read(); }
+    catch (error) { if(error.code!=='ENOENT') throw error; }
+    const match=/^(\d{1,5})\r?\n(\/devtools\/browser\/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})\s*$/i.exec(lines ?? '');
+    if(match && Number(match[1])>0 && Number(match[1])<=65535)
+      return {port:Number(match[1]),browserPath:match[2]};
+    await pause(100);
+  }
+  checkProcess();
+  throw Error('Chrome DevTools endpoint did not become ready before the startup deadline');
+}
+
 export async function browserDownload(base, expected) {
   const profile=await mkdtemp(join(tmpdir(),'tenjin-joined-browser-'));
   let child,ws,childClosed,spawnError;
@@ -45,13 +60,10 @@ export async function browserDownload(base, expected) {
   child.on('error', error => { spawnError=error; });
   childClosed=new Promise(resolve=>child.once('close',resolve));
   const active=join(profile,'DevToolsActivePort');
-  for(let i=0;i<100 && !existsSync(active);i++) {
+  const {port,browserPath}=await waitForDevTools(()=>readFile(active,'utf8'),()=>{
     if(spawnError) throw spawnError;
     if(child.exitCode !== null || child.signalCode !== null) throw new Error('Chrome exited before opening DevTools');
-    await sleep(100);
-  }
-  if(spawnError) throw spawnError;
-  const [port,browserPath]=(await readFile(active,'utf8')).trim().split('\n');
+  },sleep);
   ws=new WebSocket(`ws://127.0.0.1:${port}${browserPath}`);await new Promise((resolve,reject)=>{ws.addEventListener('open',resolve,{once:true});ws.addEventListener('error',reject,{once:true});});
   const {command,events}=devtoolsSession(ws);
   await command('Browser.setDownloadBehavior',{behavior:'allowAndName',downloadPath:profile,eventsEnabled:true});
@@ -74,6 +86,6 @@ export async function browserDownload(base, expected) {
       if(!spawnError && child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
       await childClosed;
     }
-    await rm(profile,{recursive:true,force:true});
+    await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:100});
   }
 }
