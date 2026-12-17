@@ -51,6 +51,7 @@ jobs:
           node tests/t04/sdk-abort.mjs
           node tests/t05/durable-state.mjs
           node tests/t05/transport-projection.mjs
+          node tests/t05/send-permit.mjs
           node tests/t06/r2-restart.mjs
           node tests/t06/workflow-runtime.mjs
           node tests/t06/private-access-runtime.mjs
