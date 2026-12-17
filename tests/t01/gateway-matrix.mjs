@@ -67,12 +67,17 @@ try {
       headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify(data) }));
     const body = await response.json();
     assert.equal(response.status, expected, route);
+    const key = method+' '+path.split('?')[0];
+    const oracle = snapshot.cases.find(row=>routeKey(row)===key && row.status===expected);
     if (expected !== 200) {
-      const key = method+' '+path.split('?')[0];
-      const oracle = snapshot.cases.find(row=>routeKey(row)===key && row.status===expected);
       assert.ok(oracle?.error, key);
       assert.equal(body.error_code,oracle.error,key);
       evidence.find(row=>routeKey(row)===key).comparedErrors.push(oracle.error);
+    } else if (oracle) {
+      // Match only the public response envelope. Never print IDs or row data.
+      const fields = Object.keys(body).sort();
+      assert.deepEqual(fields, oracle.response, key);
+      evidence.find(row=>routeKey(row)===key).successFields = fields;
     }
     return body;
   }
@@ -165,6 +170,13 @@ try {
   // The T02 SDK fixture separately exercises a valid, allocated model.
   await db.prepare("INSERT INTO model_permissions VALUES ('fixture','model','write')").run();
   await call('registered-models/create',{name:'model'});
+  assert.deepEqual(evidence.filter(row=>row.successFields).map(routeKey).sort(), [
+    'GET /api/2.0/mlflow/runs/get',
+    'POST /api/2.0/mlflow/experiments/create',
+    'POST /api/2.0/mlflow/registered-models/create',
+    'POST /api/2.0/mlflow/runs/create',
+    'POST /api/2.0/mlflow/runs/log-parameter',
+  ]);
   const createPath = '/api/2.0/mlflow/model-versions/create';
   async function rejectVersion(model_id, status, code) {
     const response = await api.fetch(new Request('http://localhost'+createPath, {
