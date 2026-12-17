@@ -74,10 +74,21 @@ try {
       assert.equal(body.error_code,oracle.error,key);
       evidence.find(row=>routeKey(row)===key).comparedErrors.push(oracle.error);
     } else if (oracle) {
-      // Match only the public response envelope. Never print IDs or row data.
+      // Compare field names on the envelope and selected nested objects. Never print values.
       const fields = Object.keys(body).sort();
       assert.deepEqual(fields, oracle.response, key);
-      evidence.find(row=>routeKey(row)===key).successFields = fields;
+      const entry = evidence.find(row=>routeKey(row)===key);
+      entry.successFields = fields;
+      if (oracle.run_info_fields) {
+        const info = Object.keys(body.run.info).sort();
+        assert.deepEqual(info,oracle.run_info_fields,key+' run.info');
+        entry.runInfoFields = info;
+        if (oracle.parameter_fields) {
+          assert.equal(body.run.data.params.length,1);
+          assert.deepEqual(Object.keys(body.run.data.params[0]).sort(),oracle.parameter_fields);
+          entry.parameterFields = oracle.parameter_fields;
+        }
+      }
     }
     return body;
   }
@@ -177,6 +188,11 @@ try {
     'POST /api/2.0/mlflow/runs/create',
     'POST /api/2.0/mlflow/runs/log-parameter',
   ]);
+  assert.deepEqual(evidence.filter(row=>row.runInfoFields).map(routeKey).sort(), [
+    'GET /api/2.0/mlflow/runs/get',
+    'POST /api/2.0/mlflow/runs/create',
+  ]);
+  assert.deepEqual(evidence.filter(row=>row.parameterFields).map(routeKey), ['GET /api/2.0/mlflow/runs/get']);
   const createPath = '/api/2.0/mlflow/model-versions/create';
   async function rejectVersion(model_id, status, code) {
     const response = await api.fetch(new Request('http://localhost'+createPath, {

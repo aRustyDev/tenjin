@@ -4,6 +4,7 @@ import {readFile,rm,mkdtemp} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {openDevtools} from './chrome.mjs';
+export {waitForDevTools} from './chrome.mjs';
 
 export function devtoolsSession(ws, timeout=10000) {
   let next=0, failure;
