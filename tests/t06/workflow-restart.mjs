@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
 import {mkdtemp,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -11,13 +12,15 @@ import {privateExportReader} from '../../workers/export/private-access.mjs';
 if (!process.env.MINIFLARE_MODULE || process.env.TENJIN_R2_LIVE!=='0') throw Error('local Miniflare and TENJIN_R2_LIVE=0 required');
 const {Miniflare}=await import(pathToFileURL(process.env.MINIFLARE_MODULE).href);
 const takeover=process.argv[2]==='--takeover';
-assert.equal(process.argv.length,takeover ? 3 : 2);
+const retryBoundary=['--retry-boundary','--resume-control'].includes(process.argv[2]);
+const resumeControl=process.argv[2]==='--resume-control';
+assert.equal(process.argv.length,(takeover || retryBoundary) ? 3 : 2);
 const files=['tests/t06/workflow-worker.mjs','workers/core/export-state.mjs','workers/export/scheduled-recovery.mjs','workers/export/local-workflow.mjs','workers/export/r2-objects.mjs','workers/export/private-access.mjs','tests/t06/access-core-worker.mjs','workers/core/export-access.mjs'];
 const modules=Object.fromEntries(await Promise.all(files.map(async file=>[file,{type:'esm',contents:await readFile(file,'utf8') }])));
 const directory=await mkdtemp(join(tmpdir(),'tenjin-workflow-restart-'));
 const token='fixture-workflow-owner-token-123456';
 const config={host:'127.0.0.1',resourcePersistencePath:directory,workers:[
-  {config:{name:'t06-workflow',compatibilityDate:'2026-12-06',manifest:{mainModule:'tests/t06/workflow-worker.mjs',modules},exports:{ExportFixture:{type:'workflow',name:'t06-export-workflow'}},env:{DB:{type:'d1',id:'t06-wf-db'},EXPORTS:{type:'r2',name:'t06-wf-r2'},CORE:{type:'worker',worker:'core'},FIXTURE_BEARER:{type:'text',value:`Bearer ${token}`}}}},
+  {config:{name:'t06-workflow',compatibilityDate:'2026-12-06',manifest:{mainModule:'tests/t06/workflow-worker.mjs',modules},exports:{ExportFixture:{type:'workflow',name:'t06-export-workflow'}},env:{DB:{type:'d1',id:'t06-wf-db'},EXPORTS:{type:'r2',name:'t06-wf-r2'},CORE:{type:'worker',worker:'core'},FIXTURE_BEARER:{type:'text',value:`Bearer ${token}`},RETRY_DELAY:{type:'text',value:retryBoundary?'10 seconds':'1 second'}}}},
   {config:{name:'core',compatibilityDate:'2026-12-06',manifest:{mainModule:'tests/t06/access-core-worker.mjs',modules},env:{DB:{type:'d1',id:'t06-wf-db'}}}},
 ]};
 let mf;
@@ -50,6 +53,17 @@ try {
     await new Promise(resolve=>setTimeout(resolve,10));
   }
   assert.equal(fault,true,'injection not reached');
+  if (retryBoundary) {
+    // A fault marker precedes the exception; require the persisted failure and retry.
+    let observed=false;
+    for (let i=0;i<100;i++) {
+      const probe=spawnSync('python3',['tests/t06/workflow-retry-probe.py',directory],{encoding:'utf8'});
+      if (probe.status===0) { observed=true; break; }
+      await new Promise(resolve=>setTimeout(resolve,25));
+    }
+    assert.equal(observed,true,'persisted retry boundary not observed');
+    console.log('PASS persisted attempt failure and retry queue before restart');
+  }
   const first=await exportState(db).getChunk(job.id,0);
   assert.equal(first.count,100);
   const original=await exportState(db).get(job.id);
@@ -59,6 +73,7 @@ try {
   db=await mf.getD1Database('DB','t06-workflow');
   worker=await mf.getWorker('t06-workflow');
   const state=exportState(db);
+  if (resumeControl) await worker.fetch(new Request(url,{method:'PATCH'}));
   assert.deepEqual(await state.getChunk(job.id,0),first);
   if (takeover) {
     // A separate recovery control. Never substitute it for automatic resume.
@@ -132,7 +147,13 @@ try {
       process.exitCode=2;
     } else {
       assert.equal((await exportState(db).get(job.id)).status,'ready');
-      console.log('PASS local Workflow runtime restart after page checkpoint and lost acknowledgement');
+      const ready=await state.get(job.id);
+      assert.equal(ready.fence,original.fence);
+      assert.deepEqual(await new Response(await streamExport(job.id,`Bearer ${token}`,{
+        state,reader:privateExportReader(await mf.getWorker('core'),`Bearer ${token}`),
+        objects:r2Objects(await mf.getR2Bucket('EXPORTS','t06-workflow')),
+      })).json(),Array.from({length:101},(_,i)=>({id:`allowed-${i+1}`})));
+      console.log(resumeControl ? 'PASS explicit pause/resume control after persisted retry and restart' : 'PASS automatic local Workflow runtime restart after page checkpoint and lost acknowledgement');
     }
   }
 } finally {await mf?.dispose();await rm(directory,{recursive:true,force:true});}
