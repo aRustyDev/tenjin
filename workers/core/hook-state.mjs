@@ -74,3 +74,22 @@ export async function projectSettlement(db, scope, id, event, subscription, revi
     RETURNING outcome`).bind(outcome,epoch,scope,id,event,subscription,revision,generation,epoch,epoch,outcome).first();
   return row !== null;
 }
+
+// Fixture primitive only. The private caller MUST authenticate the transport
+// and verify its current committed send-start and lease for this exact epoch.
+// This INSERT serializes with subscription changes in the same D1 database.
+// A successful insert is the policy linearization point; later disable leaves
+// the already permitted attempt in flight. A duplicate is never reissued.
+export async function permitTransportStart(db, scope, id, event, subscription, revision, generation, epoch) {
+  assertId(scope); assertId(id); assertId(event); assertId(subscription);
+  if (!Number.isSafeInteger(revision) || revision < 1 || !Number.isSafeInteger(generation) || generation < 0 || !Number.isSafeInteger(epoch) || epoch < 1) throw new TypeError('invalid permit identity');
+  const row = await db.prepare(`INSERT INTO hook_send_permits(delivery_id,epoch,scope,event_id,subscription_id,revision,generation)
+    SELECT r.delivery_id,?,r.transport_scope,r.event_id,r.subscription_id,r.subscription_revision,r.generation
+    FROM hook_receipts r JOIN webhook_subscriptions s ON s.id=r.subscription_id AND s.revision=r.subscription_revision
+    WHERE r.delivery_id=? AND r.transport_scope=? AND r.event_id=? AND r.subscription_id=?
+      AND r.subscription_revision=? AND r.generation=? AND r.outcome='pending' AND r.transport_epoch<?
+      AND s.enabled=1 AND s.revision=(SELECT max(x.revision) FROM webhook_subscriptions x WHERE x.id=s.id)
+      AND NOT EXISTS (SELECT 1 FROM hook_send_permits p WHERE p.delivery_id=r.delivery_id AND p.epoch>=?)
+    ON CONFLICT DO NOTHING RETURNING delivery_id`).bind(epoch,id,scope,event,subscription,revision,generation,epoch,epoch).first();
+  return row !== null;
+}
