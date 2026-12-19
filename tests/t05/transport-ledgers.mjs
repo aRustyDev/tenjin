@@ -9,6 +9,11 @@ import {DatabaseSync} from 'node:sqlite';
 import {pathToFileURL} from 'node:url';
 import {admit, bindTransport, deliveryId, markDispatched, projectSettlement} from '../../workers/core/hook-state.mjs';
 
+// Current Aethersprite holds every replay. Only opt into the old positive
+// control for an explicitly pinned pre-containment checkout. Never select
+// the expected contract from the store response.
+const contained=process.argv[2]!=='--legacy-replay';
+assert.equal(process.argv.length,contained ? 2 : 3);
 const {TENJIN_R2_LIVE,AETHERSPRITE_REPO,LOCAL_POSTGRES_URL}=process.env;
 if(TENJIN_R2_LIVE!=='0' || !AETHERSPRITE_REPO || !LOCAL_POSTGRES_URL) throw Error('local fixture inputs required');
 const target=new URL(LOCAL_POSTGRES_URL);
@@ -80,6 +85,31 @@ try {
       await client.query("UPDATE mlflow_policy SET enabled=false WHERE subscriber='b'");
       assert.equal(await store.replay('scope',id,'withdrawn'),null);
       await client.query("UPDATE mlflow_policy SET enabled=true,revision=2 WHERE subscriber='b'");
+      if (contained) {
+        assert.equal(await store.replay('scope',id,'new'),null);
+        assert.equal((await client.query('SELECT * FROM mlflow_replay')).rowCount,0);
+        const prepared=await store.replay('scope',id,'new',true);
+        assert.ok(prepared && prepared!==id);
+        assert.equal(await store.replay('scope',id,'new',true),prepared);
+        // Withdraw the consumer policy while transport policy remains
+        // enabled. A prepared command must never become dispatchable.
+        sqlite.exec("INSERT INTO webhook_subscriptions VALUES ('b',2,'registered_model.created',0)");
+        assert.equal(await store.activateReplay('scope',id,'new'),null);
+        assert.deepEqual(await store.due('scope',200),[]);
+        assert.equal(await store.claim('scope',prepared,200,210),null);
+        // Simulate an old active row with an unexpired lease. Even here
+        // the replay mapping must prevent a fresh send or attempt receipt.
+        const update=await client.query(`UPDATE mlflow_delivery SET active=true,epoch=1,lease_until=210
+          WHERE id=$1 AND NOT active AND revision=2`,[prepared]);
+        assert.equal(update.rowCount,1);
+        assert.equal(await store.start('scope',prepared,1,201),null);
+        assert.equal(await store.claim('scope',prepared,211,220),null);
+        assert.deepEqual(await store.due('scope',211),[]);
+        assert.equal((await client.query('SELECT * FROM mlflow_attempt_start WHERE delivery_id=$1',[prepared])).rowCount,0);
+        assert.equal(await project(prepared,1),false);
+        assert.equal(local(id).outcome,'exhausted');
+        continue;
+      }
       const replay=await store.replay('scope',id,'new');
       assert.ok(replay && replay!==id);
       assert.equal(await store.replay('scope',id,'new'),replay);
@@ -93,7 +123,8 @@ try {
       assert.equal(local(id).outcome,'exhausted');
     }
   }
-  console.log('PASS committed success and exhaustion, duplicate admission, stale attempt, late dispatch, replay isolation');
+  console.log('PASS committed success and exhaustion, duplicate admission, stale attempt, late dispatch, '+
+    (contained ? 'prepared replay contained after withdrawal' : 'replay isolation'));
 } finally {
   sqlite.close();
   try {if(created) await client.query('DROP SCHEMA '+schema+' CASCADE');}
