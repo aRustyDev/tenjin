@@ -48,6 +48,41 @@ test('scheduled recovery preserves lease-expired work and only abandons explicit
   } finally { db.close(); }
 });
 
+test('a lost wakeup reply cannot displace a live holder or duplicate takeover at expiry', async () => {
+  const db=new DatabaseSync(':memory:');
+  try {
+    db.exec('CREATE TABLE runs(run_id TEXT PRIMARY KEY)');
+    for(const path of ['schema.sql','migrations/0008_export_jobs.sql','migrations/0009_export_page_intents.sql','migrations/0012_export_retention.sql']) db.exec(readFileSync(new URL(`../../workers/core/${path}`,import.meta.url),'utf8'));
+    db.exec("INSERT INTO credentials VALUES ('owner','fixture',0,9999999999); INSERT INTO permissions VALUES ('owner','one','read'),('owner','one','export');");
+    const state=exportState(adapter(db));
+    const job=await state.admit({principal:'owner',requestId:'lost-wakeup',bounds:{experimentIds:['one']},fields:['id'],maxPages:2});
+    const first=await state.claim(job.id,'old',10,10);
+    const intent=JSON.stringify({fence:first.fence,rows:['private']});
+    await state.putIntent(job.id,0,intent,'old',first.fence,11);
+    const claims=[];
+    const wake=now=>scheduledRecovery({state,principal:'owner',now,limit:1,start:async id=>{
+      const claim=await state.claim(id,'replacement',now,10);
+      if (!claim) return;
+      claims.push([id,claim.fence]);
+      throw Error('reply lost after claim');
+    }});
+    const idle={attempted:0,failed:0,abandoned:0};
+    assert.deepEqual(await wake(19),idle);
+    await state.assertClaim(job.id,'old',first.fence,19);
+    const ticks=await Promise.all([wake(20),wake(20)]);
+    assert.equal(ticks.reduce((sum,r)=>sum+r.failed,0),1);
+    assert.deepEqual(claims,[[job.id,first.fence+1]]);
+    assert.deepEqual(await wake(29),idle);
+    await state.assertClaim(job.id,'replacement',first.fence+1,29);
+    await assert.rejects(state.assertClaim(job.id,'old',first.fence,20),/claim lost/);
+    assert.equal(await state.getIntent(job.id,0),intent);
+    assert.deepEqual(await wake(30),{attempted:1,failed:1,abandoned:0});
+    assert.deepEqual(claims,[[job.id,first.fence+1],[job.id,first.fence+2]]);
+    await assert.rejects(state.assertClaim(job.id,'replacement',first.fence+1,30),/claim lost/);
+    assert.equal(await state.getIntent(job.id,0),intent);
+  } finally { db.close(); }
+});
+
 test('scheduled events rotate a bounded backlog and resume the same export after restart', async () => {
   const {mkdtempSync, rmSync} = await import('node:fs');
   const {tmpdir} = await import('node:os');
