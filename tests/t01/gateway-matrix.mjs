@@ -194,12 +194,37 @@ try {
     assert.equal(creates,1);
     assert.equal(lookups,1);
     assert.ok(created);
+    // A client that recovered a lost reply can retain the ID after revocation.
+    // Check direct reads as well as discovery, with an unknown-object control.
+    const lookup = (path) => api.fetch(new Request('http://localhost'+path,
+      {headers:{authorization:'Bearer '+token}}));
+    const byId = '/api/2.0/mlflow/experiments/get?experiment_id=';
+    const direct = await lookup(byId+encodeURIComponent(created));
+    assert.equal(direct.status,200);
+    assert.equal((await direct.json()).experiment.experiment_id,created);
     await db.prepare("DELETE FROM permissions WHERE credential_id='fixture' AND experiment_id=? AND action='read'").bind(created).run();
     const hidden = await api.fetch(new Request('http://localhost'+lookupExperiment+'?experiment_name=lost-create',
       {headers:{authorization:'Bearer '+token}}));
     assert.equal(hidden.status,404);
-    assert.ok(!(await hidden.text()).includes(created));
-    evidence.find(row=>row.path===createExperiment).lostResponse = {creates,lookups,afterRevocation:hidden.status};
+    const absent = await lookup(lookupExperiment+'?experiment_name=never-created');
+    assert.equal(absent.status,404);
+    const hiddenBody = await hidden.json();
+    assert.deepEqual(hiddenBody,await absent.json());
+    assert.equal(hiddenBody.error_code,'RESOURCE_DOES_NOT_EXIST');
+    const denied = await lookup(byId+encodeURIComponent(created));
+    const unknown = await lookup(byId+'never-created');
+    assert.equal(denied.status,403);
+    assert.equal(unknown.status,403);
+    const deniedBody = await denied.json();
+    assert.deepEqual(deniedBody,await unknown.json());
+    assert.equal(deniedBody.error_code,'PERMISSION_DENIED');
+    for (const body of [hiddenBody,deniedBody]) {
+      assert.ok(!JSON.stringify(body).includes(created));
+      assert.ok(!JSON.stringify(body).includes('lost-create'));
+    }
+    evidence.find(row=>row.path===createExperiment).lostResponse = {
+      creates,lookups,afterRevocation:hidden.status,directAfterRevocation:denied.status,
+    };
     for (const [path, table] of targets) {
       assert.equal(seen.get(path)?.count, 2, path);
       await assertCommitted(table);
