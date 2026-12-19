@@ -1,3 +1,4 @@
+import { observed } from '../observability.mjs';
 // P05 supports only the explicitly listed scoped SDK operations.
 const routes = new Map([
   ...['registered-models/create', 'model-versions/create', 'registered-models/alias']
@@ -14,7 +15,7 @@ const routes = new Map([
 ]);
 
 export default {
-  async fetch(request, env) {
+  fetch: observed('gateway', 'fetch', async (request, env) => {
     const url = new URL(request.url);
     const route = `${request.method} ${url.pathname}`;
     const isTransfer = request.method === 'POST' &&
@@ -44,5 +45,5 @@ export default {
     } catch {
       return Response.json({ error_code: 'TEMPORARILY_UNAVAILABLE', message: 'Core unavailable' }, { status: 503 });
     }
-  },
+  }),
 };

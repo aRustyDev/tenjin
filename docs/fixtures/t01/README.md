@@ -52,6 +52,13 @@ may allocate a version. The [T02 SDK fixture](../t02/lineage.md) checks
 the successful path with a model it creates.
 No upstream webhook is registered. No transfer or sender is bound.
 
+The lost-create fixture also checks a direct ID lookup after read permission is
+revoked. The revoked and unknown IDs return the same 403 response without the
+experiment ID or name. Name lookup returns the same 404 body for revoked and
+unknown names. The matrix and forwarding comparison currently classify 28
+guarded routes and 38 unsupported routes. They do not establish authorized
+behavior for the unsupported routes.
+
 ## Gateway forwarding and SDK retries
 
 With `PYTHON` set to the pinned interpreter, run `node tests/t01/gateway-matrix.mjs > "$TMPDIR/matrix.json"` in a private scratch environment from the repository root. Run `node tests/t01/dispatch.mjs "$TMPDIR/matrix.json"` to compare every method, path, retry class and forwarding decision. Remove the private output after comparison. A forwarded entry must have guarded admission. The stub checks the forwarded body and header allowlist, interrupts one reply and requires caller-initiated recovery. Its success says nothing about the validity of the token in Core.

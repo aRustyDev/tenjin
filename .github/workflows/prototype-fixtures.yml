@@ -65,7 +65,7 @@ jobs:
         env:
           CHROME: /usr/bin/google-chrome
         run: |
-          node --test tests/t03/ui.test.mjs tests/t03/browser-recovered.test.mjs tests/t03/process-check.test.mjs tests/t04/profile.test.mjs tests/t04/publication-recovery.test.mjs tests/t04/r2-attachment.test.mjs tests/t04/external-registry.test.mjs tests/t04/purge-recovery.test.mjs tests/t04/profile-pin-purge.test.mjs tests/t04/qualification.test.mjs tests/t04/storage-pair.test.mjs tests/t06/local-workflow.test.mjs tests/t06/durable-state.test.mjs tests/t06/private-access.test.mjs tests/t06/scheduled-recovery.test.mjs
+          node --test tests/t03/ui.test.mjs tests/t03/browser-recovered.test.mjs tests/t03/process-check.test.mjs tests/t04/profile.test.mjs tests/t04/publication-recovery.test.mjs tests/t04/r2-attachment.test.mjs tests/t04/external-registry.test.mjs tests/t04/purge-recovery.test.mjs tests/t04/profile-pin-purge.test.mjs tests/t04/qualification.test.mjs tests/t04/storage-pair.test.mjs tests/t06/local-workflow.test.mjs tests/t06/durable-state.test.mjs tests/t06/private-access.test.mjs tests/t06/scheduled-recovery.test.mjs tests/t06/recovery-diagnostics.test.mjs
           node tests/t03/browser-hydration.mjs
           node tests/t03/browser-download.mjs
           "$RUNNER_TEMP/fixture-python/bin/python" -B -m unittest discover -s tests/t04 -p 'test_sdk_source_revision.py' -v

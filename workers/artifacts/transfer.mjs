@@ -1,8 +1,9 @@
+import { observed } from '../observability.mjs';
 import { verifyGrant } from './grant.mjs';
 
 // PRIVATE service binding. STORAGE is an isolated local fixture until R2 is qualified.
 export default {
-  async fetch(request, env) {
+  fetch: observed('transfer', 'fetch', async (request, env) => {
     if (request.method !== 'POST') return new Response(null, { status: 404 });
     let command;
     try { command = await request.json(); } catch { return new Response(null, { status: 400 }); }
@@ -33,5 +34,5 @@ export default {
     } catch {
       return new Response(null, { status: 503 });
     }
-  },
+  }),
 };

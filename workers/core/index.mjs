@@ -1,3 +1,4 @@
+import { observed } from '../observability.mjs';
 import { registryRequest, registryRoutes } from './registry.mjs';
 import { trackingRoutes, handleTracking, browserRunSearch } from './tracking.mjs';
 import { artifactRequest, expireUploads, reconcileUpload } from './artifacts.mjs';
@@ -15,7 +16,7 @@ const permitted = `EXISTS (SELECT 1 FROM credentials c JOIN permissions p ON p.c
   WHERE c.digest = ? AND c.revoked = 0 AND c.expires_at > ? AND p.experiment_id = ? AND p.action = ?)`;
 
 export default {
-  async fetch(request, env) {
+  fetch: observed('core', 'fetch', async (request, env) => {
     const digest = await tokenDigest(request.headers.get('authorization'));
     if (!digest) return json(401, 'UNAUTHENTICATED', 'Authentication required');
     const url = new URL(request.url);
@@ -110,5 +111,5 @@ export default {
     } catch {
       return json(503, 'TEMPORARILY_UNAVAILABLE', 'Core unavailable');
     }
-  },
+  }),
 };
