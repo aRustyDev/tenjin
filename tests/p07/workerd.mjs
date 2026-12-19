@@ -16,17 +16,17 @@ const file = path => ({ type: 'esm', contents: readFileSync(root + '/' + path, '
 const date = '2026-12-06';
 const mf = new Miniflare({ workers: [
   { config: { name: 'gateway', compatibilityDate: date, manifest: { mainModule: 'workers/gateway/index.mjs', modules: {
-    'workers/gateway/index.mjs': file('workers/gateway/index.mjs'),
+    'workers/observability.mjs': file('workers/observability.mjs'), 'workers/gateway/index.mjs': file('workers/gateway/index.mjs'),
   } }, env: { CORE: { type: 'worker', worker: 'core' } } } },
   { config: { name: 'core', compatibilityDate: date, manifest: { mainModule: 'workers/core/index.mjs', modules: {
-    'workers/core/index.mjs': file('workers/core/index.mjs'), 'workers/core/artifacts.mjs': file('workers/core/artifacts.mjs'),
+    'workers/observability.mjs': file('workers/observability.mjs'), 'workers/core/index.mjs': file('workers/core/index.mjs'), 'workers/core/artifacts.mjs': file('workers/core/artifacts.mjs'),
     'workers/core/tracking.mjs': file('workers/core/tracking.mjs'),
     'workers/core/registry.mjs': file('workers/core/registry.mjs'),
     'workers/artifacts/grant.mjs': file('workers/artifacts/grant.mjs'),
   } }, env: { DB: { type: 'd1', id: 'p07-db' }, TRANSFER: { type: 'worker', worker: 'transfer' },
     GRANT_SIGNING_KEY: { type: 'text', value: privateKey }, GRANT_KEY_ID: { type: 'text', value: 'test-key' } } } },
   { config: { name: 'transfer', compatibilityDate: date, manifest: { mainModule: 'workers/artifacts/transfer.mjs', modules: {
-    'workers/artifacts/transfer.mjs': file('workers/artifacts/transfer.mjs'), 'workers/artifacts/grant.mjs': file('workers/artifacts/grant.mjs'),
+    'workers/observability.mjs': file('workers/observability.mjs'), 'workers/artifacts/transfer.mjs': file('workers/artifacts/transfer.mjs'), 'workers/artifacts/grant.mjs': file('workers/artifacts/grant.mjs'),
   } }, env: { GRANT_VERIFY_KEY: { type: 'text', value: publicKey }, GRANT_KEY_ID: { type: 'text', value: 'test-key' },
     STORAGE: { type: 'fetcher', handler: request => storage.binding.fetch(request) } } } },
 ] });

@@ -4,6 +4,9 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import gateway from '../../workers/gateway/index.mjs';
 
+// Keep bounded invocation telemetry separate from the machine-readable JSON output.
+console.info = (...args) => console.error(...args);
+
 const rows = JSON.parse(execFileSync(process.env.PYTHON || 'python3',
   ['-B', 'scripts/t01/matrix.py'], {encoding:'utf8'}));
 const results = [];
@@ -49,7 +52,7 @@ for (const {method, path, retry} of rows) {
   results.push({method,path,retry,forwarded:!!calls.length});
 }
 assert.equal(new Set(results.map(r => r.method+' '+r.path)).size,66);
-assert.equal(results.filter(r => r.forwarded).length,26);
+assert.equal(results.filter(r => r.forwarded).length,28);
 if (process.argv.length > 2) {
   assert.equal(process.argv.length,3,'Supply one Gateway matrix JSON file');
   const matrix = JSON.parse(readFileSync(process.argv[2],'utf8'));

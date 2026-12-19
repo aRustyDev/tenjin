@@ -6,8 +6,9 @@ const moduleName = process.env.MINIFLARE_MODULE
 const { Miniflare } = await import(moduleName);
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const mf = new Miniflare({ workers: [
-  { config: { name: 'gateway', compatibilityDate: '2026-12-06', manifest: { mainModule: 'index.mjs', modules: { 'index.mjs': { type: 'esm', contents: readFileSync(root + '/workers/gateway/index.mjs', 'utf8') } } }, env: { CORE: {type: 'worker', worker: 'core'} } } },
+  { config: { name: 'gateway', compatibilityDate: '2026-12-06', manifest: { mainModule: 'workers/gateway/index.mjs', modules: { 'workers/observability.mjs': { type: 'esm', contents: readFileSync(root + '/workers/observability.mjs', 'utf8') }, 'workers/gateway/index.mjs': { type: 'esm', contents: readFileSync(root + '/workers/gateway/index.mjs', 'utf8') } } }, env: { CORE: {type: 'worker', worker: 'core'} } } },
   { config: { name: 'core', compatibilityDate: '2026-12-06', manifest: { mainModule: 'workers/core/index.mjs', modules: {
+    'workers/observability.mjs': { type: 'esm', contents: readFileSync(root + '/workers/observability.mjs', 'utf8') },
     'workers/core/index.mjs': { type: 'esm', contents: readFileSync(root + '/workers/core/index.mjs', 'utf8') },
     'workers/core/tracking.mjs': { type: 'esm', contents: readFileSync(root + '/workers/core/tracking.mjs', 'utf8') },
     'workers/core/registry.mjs': { type: 'esm', contents: readFileSync(root + '/workers/core/registry.mjs', 'utf8') },

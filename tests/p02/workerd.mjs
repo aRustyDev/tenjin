@@ -7,8 +7,9 @@ const {Miniflare} = await import(moduleName);
 const root = fileURLToPath(new URL('../..',import.meta.url));
 const source = path => ({type:'esm',contents:readFileSync(root + path,'utf8')});
 const mf = new Miniflare({workers:[
-  {config:{name:'gateway',compatibilityDate:'2026-12-06',manifest:{mainModule:'index.mjs',modules:{'index.mjs':source('/workers/gateway/index.mjs')}},env:{CORE:{type:'worker',worker:'core'}}}},
+  {config:{name:'gateway',compatibilityDate:'2026-12-06',manifest:{mainModule:'workers/gateway/index.mjs',modules:{'workers/observability.mjs':source('/workers/observability.mjs'),'workers/gateway/index.mjs':source('/workers/gateway/index.mjs')}},env:{CORE:{type:'worker',worker:'core'}}}},
   {config:{name:'core',compatibilityDate:'2026-12-06',manifest:{mainModule:'workers/core/index.mjs',modules:{
+    'workers/observability.mjs':source('/workers/observability.mjs'),
     'workers/core/index.mjs':source('/workers/core/index.mjs'),
     'workers/core/tracking.mjs':source('/workers/core/tracking.mjs'),
     'workers/core/registry.mjs':source('/workers/core/registry.mjs'),

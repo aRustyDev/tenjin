@@ -6,11 +6,11 @@ import {prepareFixture, install, verify, scopeExperiment, revoke, verifyRevoked}
 
 const root=fileURLToPath(new URL('../..',import.meta.url)).replace(/\/$/,'');
 const file=path=>({type:'esm',contents:readFileSync(`${root}/${path}`,'utf8')});
-const corePaths=['workers/core/index.mjs','workers/core/tracking.mjs','workers/core/registry.mjs','workers/core/artifacts.mjs','workers/artifacts/grant.mjs'];
+const corePaths=['workers/core/index.mjs','workers/observability.mjs','workers/core/tracking.mjs','workers/core/registry.mjs','workers/core/artifacts.mjs','workers/artifacts/grant.mjs'];
 const {Miniflare}=await import(process.env.MINIFLARE_MODULE ? pathToFileURL(process.env.MINIFLARE_MODULE).href : 'miniflare');
 const mf=new Miniflare({workers:[
   {config:{name:'caller',compatibilityDate:'2026-12-06',manifest:{mainModule:'workers/t02-caller/index.mjs',modules:{'workers/t02-caller/index.mjs':file('workers/t02-caller/index.mjs')}},env:{GATEWAY:{type:'worker',worker:'gateway'}}}},
-  {config:{name:'gateway',compatibilityDate:'2026-12-06',manifest:{mainModule:'workers/gateway/index.mjs',modules:{'workers/gateway/index.mjs':file('workers/gateway/index.mjs')}},env:{CORE:{type:'worker',worker:'core'}}}},
+  {config:{name:'gateway',compatibilityDate:'2026-12-06',manifest:{mainModule:'workers/gateway/index.mjs',modules:{'workers/observability.mjs':file('workers/observability.mjs'),'workers/gateway/index.mjs':file('workers/gateway/index.mjs')}},env:{CORE:{type:'worker',worker:'core'}}}},
   {config:{name:'core',compatibilityDate:'2026-12-06',manifest:{mainModule:'workers/core/index.mjs',modules:Object.fromEntries(corePaths.map(p=>[p,file(p)]))},env:{DB:{type:'d1',id:'caller-lifecycle-local'}}}},
 ]});
 let db, fixture, attempted=false;
