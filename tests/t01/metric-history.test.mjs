@@ -7,7 +7,10 @@ import core from '../../workers/core/index.mjs';
 
 test('metric history is scoped, paginated and rejects stale authority', async () => {
   const sqlite=new DatabaseSync(':memory:');
-  const db={prepare(sql){return {bind(...args){return {async run(){const r=sqlite.prepare(sql).run(...args);return {meta:{changes:r.changes}}},async first(){return sqlite.prepare(sql).get(...args)??null},async all(){return {results:sqlite.prepare(sql).all(...args)}}}}}}};
+  const db={prepare(sql){
+    const bind=(...args)=>({async run(){const r=sqlite.prepare(sql).run(...args);return {meta:{changes:r.changes}}},async first(){return sqlite.prepare(sql).get(...args)??null},async all(){return {results:sqlite.prepare(sql).all(...args)}}});
+    return {bind,...bind()};
+  }};
   for(const file of ['schema.sql','tracking.sql']) sqlite.exec(readFileSync(new URL('../../workers/core/'+file,import.meta.url),'utf8'));
   const bearer='abcdefghijklmnop123456789';
   const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(bearer))),b=>b.toString(16).padStart(2,'0')).join('');
