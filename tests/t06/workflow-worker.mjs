@@ -18,11 +18,14 @@ export class ExportFixture extends WorkflowEntrypoint {
       const existing=await ledger.get(id);
       if (existing?.status==='ready') return {jobId:id,status:'ready'};
       const owner=event.instanceId;
-      // Only the scheduled-recovery fixture uses a short first lease. The
+      // The repair fixtures shorten leases only for injected failures. The
       // original restart and takeover controls retain their 300 second lease.
-      const ttl=this.env.RECOVER_EXPIRED==='yes' && existing?.status==='pending' ? 7 : 300;
+      const failReplacement=this.env.FAIL_REPLACEMENT==='yes' && existing?.fence===1 &&
+        owner===id+'-recovery-1';
+      const ttl=this.env.RECOVER_EXPIRED==='yes' && (existing?.status==='pending' || failReplacement) ? 7 : 300;
       const acquired=existing?.claimOwner===owner && existing.claimExpires>clock() ? existing : await ledger.claim(id,owner,clock(),ttl);
       if (!acquired) throw Error('claim unavailable');
+      if (failReplacement) throw Error('fixture replacement failed after acquiring claim');
       const reader=privateExportReader(this.env.CORE,this.env.FIXTURE_BEARER);
       const injectFinal=async phase=>{
         const write=await this.env.DB.prepare('INSERT OR IGNORE INTO fixture_final_faults (job_id,phase) VALUES (?,?)').bind(id,phase).run();
@@ -53,8 +56,15 @@ export default {
         // for the exact expired fence can attempt a replacement. The ledger
         // claim remains authoritative if the original wakes up concurrently.
         const job=await exportState(env.DB).get(id);
-        if (job?.status!=='running' || job.claimOwner!==id ||
-            !Number.isSafeInteger(job.claimExpires) || job.claimExpires>Math.floor(Date.now()/1000)) return;
+        if (job?.status!=='running' || !Number.isSafeInteger(job.claimExpires) ||
+            job.claimExpires>Math.floor(Date.now()/1000)) return;
+        // Only the double-failure fixture may replace its failed first repair.
+        // Keep the original Workflow's pause check on every tick.
+        if (job.claimOwner!==id) {
+          if (env.FAIL_REPLACEMENT!=='yes' || job.fence!==2 || job.claimOwner!==id+'-recovery-1') return;
+          const previous=await ctx.exports.ExportFixture.get(job.claimOwner);
+          if ((await previous.status()).status!=='errored') return;
+        }
         const original=await ctx.exports.ExportFixture.get(id);
         if ((await original.status()).status!=='running') return;
         const replacement=id+'-recovery-'+job.fence;
