@@ -48,6 +48,7 @@ jobs:
           MINIFLARE_MODULE="$(node -e "console.log(require.resolve('miniflare', { paths: [process.argv[1]] }))" "$RUNNER_TEMP/t02-cf/node_modules/wrangler")"
           export MINIFLARE_MODULE
           node tests/t02-d1/scoped-search.mjs
+          node --test tests/t01/metric-history.test.mjs
           node tests/t01/gateway-matrix.mjs > "$RUNNER_TEMP/t01-matrix.json"
           node tests/t01/dispatch.mjs "$RUNNER_TEMP/t01-matrix.json" > /dev/null
           python3 -B -m unittest discover -s tests/t02-d1 -p test_provider_lifecycle.py -v

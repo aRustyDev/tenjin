@@ -5,6 +5,12 @@
     "workers/core/migrations/0008_export_jobs.sql",
     "workers/core/migrations/0009_export_page_intents.sql",
     "workers/core/migrations/0011_hook_transport_projection.sql",
-    "workers/core/migrations/0012_export_retention.sql"
+    "workers/core/migrations/0012_export_retention.sql",
+    "workers/core/migrations/0013_hook_replay_authorizations.sql",
+    "workers/core/migrations/0014_hook_send_permits.sql",
+    "workers/core/migrations/0016_experiment_lifecycle.sql",
+    "workers/core/migrations/0017_registry_routes.sql",
+    "workers/core/migrations/0018_run_lifecycle.sql",
+    "workers/core/migrations/0019_local_webhook_admin.sql"
   ]
 }
