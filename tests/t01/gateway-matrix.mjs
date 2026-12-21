@@ -313,6 +313,16 @@ try {
   assert.deepEqual(await scoped(modelRoute,404),await scoped('logged-models/m-absent',404));
   assert.deepEqual(await scoped(route,404),await scoped('model-versions/get?name=model&version=2',404));
   await scoped('model-versions/create',404,version);
+  // Restoring the source alone must not expose a Registry link. Reuse the
+  // original IDs and session to detect a cached denial or cached grant.
+  await db.prepare("DELETE FROM model_permissions WHERE credential_id='fixture' AND name='model' AND action='read'").run();
+  await db.prepare("INSERT INTO permissions VALUES ('fixture',?,'read')").bind(experiment_id).run();
+  assert.deepEqual((await scoped(modelRoute,200)).model.info.tags,[]);
+  assert.deepEqual(await scoped(route,403),await scoped('model-versions/get?name=unknown&version=1',403));
+  await db.prepare("INSERT INTO model_permissions VALUES ('fixture','model','read')").run();
+  const [restoredModel,restoredVersion] = await Promise.all([scoped(modelRoute,200),scoped(route,200)]);
+  assert.deepEqual(restoredVersion.model_version,direct);
+  assert.deepEqual(restoredModel.model.info,info);
   const counts = await db.prepare(`SELECT (SELECT count(*) FROM model_versions) AS versions,
     (SELECT count(*) FROM model_version_files) AS pins,
     (SELECT count(*) FROM registry_audit WHERE action='model_version.created') AS audit,
