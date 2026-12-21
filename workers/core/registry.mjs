@@ -189,7 +189,7 @@ export async function registryRequest(request, db, digest, cursorKey) {
         source = {run:body.run_id, directory:'external'};
       }
       if (!source || (body.run_id !== undefined && body.run_id !== source.run)) return invalid();
-      const migrated=await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='registry_version_floor'").first();
+      const migrated=await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='registry_version_floor'").bind().first();
       const next=migrated
         ? '(SELECT coalesce((SELECT last_version FROM registry_version_floor WHERE name=m.name),0)+1)'
         : '(SELECT coalesce(max(version),0)+1 FROM model_versions WHERE name=m.name)';
