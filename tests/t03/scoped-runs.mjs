@@ -13,7 +13,7 @@ const binding=await startBinding({mode:'local',cursorKey});
 try {
   const {db}=binding;
   const manifest=JSON.parse(read('scripts/t02-d1/manifest.json'));
-  for (const path of [...manifest.fresh,...manifest.lineage]) {
+  for (const path of [...manifest.fresh,...manifest.lineage,'workers/core/migrations/0016_experiment_lifecycle.sql','workers/core/migrations/0018_run_lifecycle.sql']) {
     for (const statement of read(path).replace(/^--.*$/gm,'').match(/\s*CREATE TRIGGER[\s\S]*?\nEND;|[^;]+;/g) || []) if(statement.trim()) await db.prepare(statement).run();
   }
   const token='synthetic-browser-token-123';
@@ -47,7 +47,9 @@ try {
   assert.deepEqual(sdkFirst.runs.map(r=>r.info.run_id),['a1']);
   assert.equal((await sdkSearch(otherToken,{...sdkBody,page_token:sdkFirst.next_page_token})).status,400);
   assert.equal((await sdkSearch(token,{...sdkBody,filter:"tags.region = 'south'",page_token:sdkFirst.next_page_token})).status,400);
-  assert.equal((await sdkSearch(token,{...sdkBody,order_by:['attributes.start_time ASC']})).status,400);
+  assert.equal((await sdkSearch(token,{...sdkBody,order_by:['attributes.start_time ASC'],page_token:sdkFirst.next_page_token})).status,400);
+  assert.equal((await sdkSearch(token,{...sdkBody,order_by:['attributes.end_time ASC']})).status,400);
+  assert.equal((await sdkSearch(token,{...sdkBody,run_view_type:'ALL',page_token:sdkFirst.next_page_token})).status,400);
   assert.equal((await binding.core.fetch(new Request('http://core.local/internal/browser/runs/search?q=north&tag_key=region&tag_value=north&limit=1&cursor='+encodeURIComponent(cursor),{headers:{authorization:'Bearer '+otherToken}}))).status,400);
   response=await doSearch('q=north&tag_key=region&tag_value=north&limit=1&cursor='+encodeURIComponent(cursor));
   assert.deepEqual((await response.json()).runs.map(r=>r.run_id),['a2']);
@@ -60,15 +62,29 @@ try {
   data=await (await doSearch('q=north&tag_key=region&tag_value=north&limit=1&cursor='+encodeURIComponent(cursor))).json();
   assert.equal(data.total,0);assert.deepEqual(data.runs,[]);assert.deepEqual(data.suggestions,[]);
   await db.prepare("INSERT INTO permissions VALUES ('a','a','read')").run();
-  const gateway=binding.gateway;
-  const auth={async fetch(){return new Response(null,{headers:{authorization:'Bearer '+token,'x-csrf-token':'session-csrf-token'}})}};
-  const uiEnv={AUTH:auth, CORE:{async fetch(req){const u=new URL(req.url);if(u.pathname==='/internal/browser/runs/search') return doSearch(u.search.slice(1));return gateway.fetch(req)}}};
-  let res=await ui.fetch(new Request('http://localhost/runs?q=north'),uiEnv);
-  assert.equal(res.status,200);const html=await res.text();assert.match(html,/visible1/);assert.doesNotMatch(html,/hidden1/);assert.equal(res.headers.get('cache-control'),'private, no-store');
-  const mutation=csrf=>new Request('http://localhost/runs/tags',{method:'POST',headers:{origin:'http://localhost','x-csrf-token':csrf},body:JSON.stringify({run_id:'a1',key:'region',value:'south'})});
+  await db.prepare("INSERT INTO permissions VALUES ('other','b','read')").run();
+  const auth={async fetch(request){
+    const login=request.headers.get('x-fixture-session');
+    if (login==='expired') return new Response(null,{status:401});
+    const bearer=login==='other' ? otherToken : token;
+    return new Response(null,{headers:{authorization:'Bearer '+bearer,'x-csrf-token':login+'-csrf-token'}});
+  }};
+  const uiEnv={AUTH:auth, CORE:{fetch:request=>binding.core.fetch(request)}};
+  const browse=(session='main')=>ui.fetch(new Request('http://localhost/runs?q=north',{headers:{'x-fixture-session':session}}),uiEnv);
+  const firstUi=await browse(), firstHtml=await firstUi.text();
+  assert.equal(firstUi.status,200);assert.match(firstHtml,/visible1/);assert.doesNotMatch(firstHtml,/hidden1/);
+  assert.equal(firstUi.headers.get('cache-control'),'private, no-store');
+  const secondUi=await browse('other'), secondHtml=await secondUi.text();
+  assert.match(secondHtml,/hidden1/);assert.doesNotMatch(secondHtml,/visible1/);
+  assert.equal(secondUi.headers.get('cache-control'),'private, no-store');
+  const expired=await browse('expired');
+  assert.equal(expired.status,401);assert.doesNotMatch(await expired.text(),/visible|hidden|csrf-token/);
+  const mutation=(csrf,session='main')=>new Request('http://localhost/runs/tags',{method:'POST',headers:{origin:'http://localhost','x-fixture-session':session,'x-csrf-token':csrf},body:JSON.stringify({run_id:'a1',key:'region',value:'south'})});
+  assert.equal((await ui.fetch(mutation('main-csrf-token','expired'),uiEnv)).status,401);
   assert.equal((await ui.fetch(mutation('wrong'),uiEnv)).status,403);
   assert.equal((await db.prepare("SELECT value FROM run_tags WHERE run_id='a1' AND key='region'").first()).value,'north');
-  assert.equal((await ui.fetch(mutation('session-csrf-token'),uiEnv)).status,200);
+  assert.equal((await browse()).status,200);
+  assert.equal((await ui.fetch(mutation('main-csrf-token'),uiEnv)).status,200);
   data=await (await doSearch('q=south&tag_key=region&tag_value=south')).json();assert.deepEqual(data.runs.map(r=>r.run_id),['a1']);
   const expectedOrder=[{id:'a1',time:1},{id:'a2',time:1}];
   for (let i=0;i<25;i++) {
@@ -78,18 +94,27 @@ try {
   }
   let queries=0;
   const countedDb={prepare(sql){queries++;return db.prepare(sql);}};
-  const countedSearch=pageToken=>handleTracking(new Request('http://localhost/api/2.0/mlflow/runs/search',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({experiment_ids:['a'],max_results:1000,...(pageToken?{page_token:pageToken}:{})})}),countedDb,digest,Math.floor(Date.now()/1000),cursorKey);
-  let tokenPage='', observed=[];
-  do {
-    queries=0;
-    const result=await countedSearch(tokenPage);assert.equal(result.status,200);
-    const page=await result.json();
-    assert.ok(page.runs.length<=7);assert.ok(queries<=44,`page used ${queries} D1 queries`);
-    observed.push(...page.runs.map(run=>run.info.run_id));tokenPage=page.next_page_token || '';
-  } while(tokenPage);
-  assert.equal(observed.length,27);assert.equal(new Set(observed).size,27);
-  expectedOrder.sort((left,right)=>right.time-left.time || left.id.localeCompare(right.id));
-  assert.deepEqual(observed,expectedOrder.map(run=>run.id));
+  const countedSearch=(pageToken,order)=>handleTracking(new Request('http://localhost/api/2.0/mlflow/runs/search',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({experiment_ids:['a'],max_results:1000,...(order?{order_by:[order]}:{}),...(pageToken?{page_token:pageToken}:{})})}),countedDb,digest,Math.floor(Date.now()/1000),cursorKey);
+  for (const ascending of [false,true]) {
+    let tokenPage='', observed=[];
+    do {
+      queries=0;
+      const result=await countedSearch(tokenPage,ascending?'attributes.start_time ASC':undefined);
+      assert.equal(result.status,200);
+      const page=await result.json();
+      assert.ok(page.runs.length<=7);assert.ok(queries<=44,'page exceeded fixture query bound');
+      observed.push(...page.runs.map(run=>run.info.run_id));tokenPage=page.next_page_token || '';
+    } while(tokenPage);
+    assert.equal(observed.length,27);assert.equal(new Set(observed).size,27);
+    expectedOrder.sort((left,right)=>(ascending?left.time-right.time:right.time-left.time) || left.id.localeCompare(right.id));
+    assert.deepEqual(observed,expectedOrder.map(run=>run.id));
+  }
+  assert.equal((await binding.gateway.fetch(new Request('http://localhost/api/2.0/mlflow/runs/delete',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify({run_id:'a2'})}))).status,200);
+  for (const [view,expected] of [['ACTIVE_ONLY',[]],['DELETED_ONLY',['a2']],['ALL',['a2']]]) {
+    const result=await (await sdkSearch(token,{...sdkBody,filter:"tags.region LIKE 'nor_h'",run_view_type:view,order_by:['attributes.start_time ASC']})).json();
+    assert.deepEqual(result.runs.map(r=>r.info.run_id),expected);
+  }
+  assert.equal((await binding.gateway.fetch(new Request('http://localhost/api/2.0/mlflow/runs/restore',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify({run_id:'a2'})}))).status,200);
   const many=spawn(process.env.PYTHON || 'python3',[root+'/tests/t03/sdk-search.py'],{stdio:'inherit',env:{PATH:process.env.PATH,TENJIN_URL:binding.url,TENJIN_MANY:'1',MLFLOW_TRACKING_TOKEN:token,MLFLOW_DISABLE_AGENT_HINT:'1',MLFLOW_HTTP_REQUEST_MAX_RETRIES:'0'}});
   assert.equal(await new Promise((resolve,reject)=>{many.on('error',reject);many.on('exit',resolve);}),0);
   await db.prepare("UPDATE credentials SET revoked=1 WHERE id='a'").run();

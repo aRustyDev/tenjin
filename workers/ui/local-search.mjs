@@ -1,5 +1,7 @@
 // Local fixture only. AUTH is a trusted test binding; no Access verifier or
 // deployment configuration is provided by this prototype.
+import { observed } from '../observability.mjs';
+
 const escape = text => String(text).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const privateHeaders = {'cache-control':'private, no-store'};
 const hydrateRuns = `(() => {
@@ -26,7 +28,7 @@ const sameToken = (a,b) => {
 };
 
 export default {
-  async fetch(request, env) {
+  fetch: observed('ui', 'fetch', async (request, env) => {
     const session = await env.AUTH.fetch(request);
     const authorization = session.headers.get('authorization');
     if (!session.ok || !authorization) return new Response('Unauthorized',{status:401,headers:{'cache-control':'private, no-store'}});
@@ -93,5 +95,5 @@ export default {
     const result = await upstream.json();
     const rows = (result.registered_models || []).map(model=>`<li>${escape(model.name)}</li>`).join('');
     return new Response(`<!doctype html><title>Registry</title><ul>${rows}</ul>`,{headers:{'content-type':'text/html; charset=utf-8','cache-control':'private, no-store','content-security-policy':"default-src 'none'; base-uri 'none'; frame-ancestors 'none'",'x-content-type-options':'nosniff'}});
-  },
+  }),
 };

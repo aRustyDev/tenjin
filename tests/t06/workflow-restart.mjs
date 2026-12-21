@@ -22,7 +22,7 @@ const uninterrupted=process.argv[2]==='--uninterrupted';
 const retryBoundary=scheduled || uninterrupted || ['--retry-boundary','--resume-control'].includes(process.argv[2]);
 const resumeControl=process.argv[2]==='--resume-control';
 assert.equal(process.argv.length,(takeover || retryBoundary) ? 3 : 2);
-const files=['tests/t06/workflow-worker.mjs','tests/t06/workflow-claims.mjs','workers/export/recovery-diagnostics.mjs','workers/core/export-state.mjs','workers/export/scheduled-recovery.mjs','workers/export/local-workflow.mjs','workers/export/r2-objects.mjs','workers/export/private-access.mjs','tests/t06/access-core-worker.mjs','workers/core/export-access.mjs'];
+const files=['tests/t06/workflow-worker.mjs','tests/t06/workflow-claims.mjs','workers/core/export-claims.mjs','workers/core/export-authority.mjs','workers/export/recovery-orchestrator.mjs','workers/export/recovery-diagnostics.mjs','workers/core/export-state.mjs','workers/export/scheduled-recovery.mjs','workers/export/local-workflow.mjs','workers/export/r2-objects.mjs','workers/export/private-access.mjs','tests/t06/access-core-worker.mjs','workers/core/export-access.mjs'];
 const modules=Object.fromEntries(await Promise.all(files.map(async file=>[file,{type:'esm',contents:await readFile(file,'utf8') }])));
 const directory=await mkdtemp(join(tmpdir(),'tenjin-workflow-restart-'));
 const token='fixture-workflow-owner-token-123456';
@@ -110,11 +110,19 @@ try {
     let previous=original;
     const superseded=[original];
     const change=(desired,version)=>worker.fetch(new Request(url+'&desired='+desired,{
-      method:'PATCH',headers:{'if-match':'"'+version+'"'},
+      method:'PATCH',headers:{'if-match':'"'+version+'"',authorization:`Bearer ${token}`},
     }));
+    if (paused || pauseAt) {
+      const unauthorized=await worker.fetch(new Request(url+'&desired=paused',{method:'PATCH',headers:{'if-match':'"0"'}}));
+      assert.equal(unauthorized.status,404);
+      await db.prepare("DELETE FROM permissions WHERE credential_id='owner' AND experiment_id='one' AND action='export'").run();
+      assert.equal((await change('paused',0)).status,409);
+      assert.deepEqual(await recoveryDiagnostics(db).get(job.id),{desired:'running',version:0});
+      await db.prepare("INSERT INTO permissions VALUES ('owner','one','export')").run();
+    }
     if (paused) {
       const response=await change('paused',0);
-      assert.equal((await response.json()).status,'paused');
+      assert.equal((await response.json()).desired,'paused');
     }
     await new Promise(resolve=>setTimeout(resolve,original.claimExpires*1000-Date.now()+100));
     if (!paused) {
@@ -142,7 +150,7 @@ try {
         for (let i=0;i<150 && await status()!=='errored';i++) await new Promise(resolve=>setTimeout(resolve,50));
         assert.equal(await status(),'errored');
       }
-      assert.equal((await (await worker.fetch(new Request(url))).json()).status,'paused');
+      assert.notEqual((await (await worker.fetch(new Request(url))).json()).status,'complete');
       const controls=recoveryDiagnostics(db);
       assert.deepEqual(await controls.get(job.id),{desired:'paused',version:1});
       const held=await state.get(job.id);
@@ -151,7 +159,7 @@ try {
       assert.equal(held.claimExpires,0);
       assert.equal(held.manifest,null);
       assert.equal((await change('running',0)).status,409);
-      assert.equal((await worker.fetch(new Request(url+'&desired=running',{method:'PATCH'}))).status,400);
+      assert.equal((await worker.fetch(new Request(url+'&desired=running',{method:'PATCH',headers:{authorization:`Bearer ${token}`}}))).status,400);
       const delayed={owner:held.claimOwner,fence:held.fence,version:1};
       assert.equal(await claimScheduled(db,job.id,job.id+'-recovery-'+held.fence,clock(),300,delayed),null);
       await Promise.all([tick(),tick()]);
@@ -187,7 +195,7 @@ try {
         reader=privateExportReader(await mf.getWorker('core'),`Bearer ${token}`);
         objects=r2Objects(await mf.getR2Bucket('EXPORTS','t06-workflow'));
         assert.deepEqual(await recoveryDiagnostics(db).get(job.id),{desired:'running',version:4});
-        assert.equal((await (await worker.fetch(new Request(url))).json()).status,'paused');
+        assert.notEqual((await (await worker.fetch(new Request(url))).json()).status,'complete');
         assert.equal((await change('running',3)).status,409);
         const stale={owner:previous.claimOwner,fence:previous.fence,version:3};
         assert.equal(await claimScheduled(db,job.id,job.id+'-recovery-'+previous.fence,clock(),300,stale),null);

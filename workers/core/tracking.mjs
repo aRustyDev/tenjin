@@ -105,7 +105,7 @@ async function sdkRunSearch(payload, db, digest, cursorKey, now) {
   const filter=payload.filter ?? '', order=payload.order_by ?? [], token=payload.page_token ?? '';
   if (!Array.isArray(ids) || !ids.length || ids.length>100 || ids.some(id=>!goodId(id)) || new Set(ids).size!==ids.length ||
       !Number.isSafeInteger(limit) || limit<1 || limit>1000 || typeof filter!=='string' || typeof token!=='string' ||
-      !Array.isArray(order) || (order.length && (order.length!==1 || !/^attributes\.start_time\s+DESC$/i.test(order[0]))) ||
+      !Array.isArray(order) || (order.length && (order.length!==1 || typeof order[0]!=='string' || !/^attributes\.start_time\s+(?:ASC|DESC)$/i.test(order[0]))) ||
       ![undefined,'ACTIVE_ONLY','DELETED_ONLY','ALL',1,2,3].includes(payload.run_view_type)) return invalid();
   // Capture schema capability and credential status with one query. Leave the
   // original per-page budget and the later per-row grant checks intact.
@@ -121,8 +121,12 @@ async function sdkRunSearch(payload, db, digest, cursorKey, now) {
   // the actual page size while preserving the requested limit in the cursor.
   // A continuation token lets SDK clients retrieve the remainder.
   const pageLimit=Math.min(limit,7);
-  const tag=filter ? /^tags\.([A-Za-z0-9_.-]{1,250})\s*=\s*'([^'\\]{0,1000})'$/.exec(filter) : null;
+  const tag=filter ? /^tags\.([A-Za-z0-9_.-]{1,250})\s*(=|LIKE)\s*'([^'\\\u0000]{0,1000})'$/i.exec(filter) : null;
   if (filter && !tag) return invalid();
+  const ascending=Boolean(order.length && /\sASC$/i.test(order[0]));
+  const timeDirection=ascending ? 'ASC' : 'DESC';
+  const timeComparison=ascending ? '>' : '<';
+  const tagComparison=tag?.[2].toUpperCase()==='LIKE' ? 'LIKE' : '=';
   if (typeof cursorKey!=='string' || !/^[0-9a-f]{64}$/.test(cursorKey)) return error(503,'TEMPORARILY_UNAVAILABLE','Search unavailable');
   const key=await crypto.subtle.importKey('raw',Uint8Array.from(cursorKey.match(/../g),b=>parseInt(b,16)),{name:'HMAC',hash:'SHA-256'},false,['sign','verify']);
   const query=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([ids,limit,filter,order,view])))),b=>b.toString(16).padStart(2,'0')).join('');
@@ -140,9 +144,10 @@ async function sdkRunSearch(payload, db, digest, cursorKey, now) {
   const rows=(await db.prepare(`SELECT r.* FROM ${lifecycle?'runs_with_state':'runs'} r
     WHERE ${lifecycle && view!=='all' ? "r.lifecycle_stage='"+view+"' AND " : ''}r.experiment_id IN (SELECT value FROM json_each(?))
     AND EXISTS (SELECT 1 FROM credentials c JOIN permissions p ON p.credential_id=c.id WHERE c.digest=? AND c.revoked=0 AND c.expires_at>unixepoch() AND p.experiment_id=r.experiment_id AND p.action='read')
-    AND (? IS NULL OR EXISTS (SELECT 1 FROM run_tags t WHERE t.run_id=r.run_id AND t.key=? AND t.value=?))
-    AND (? IS NULL OR r.start_time<? OR (r.start_time=? AND r.run_id>?)) ORDER BY r.start_time DESC,r.run_id ASC LIMIT ?`)
-    .bind(JSON.stringify(ids),digest,tag?.[1] ?? null,tag?.[1] ?? null,tag?.[2] ?? null,afterTime,afterTime,afterTime,afterId,pageLimit+1).all()).results;
+    AND (? IS NULL OR EXISTS (SELECT 1 FROM run_tags t WHERE t.run_id=r.run_id AND t.key=? AND t.value ${tagComparison} ?))
+    AND (? IS NULL OR r.start_time${timeComparison}? OR (r.start_time=? AND r.run_id>?))
+    ORDER BY r.start_time ${timeDirection},r.run_id ASC LIMIT ?`)
+    .bind(JSON.stringify(ids),digest,tag?.[1] ?? null,tag?.[1] ?? null,tag?.[3] ?? null,afterTime,afterTime,afterTime,afterId,pageLimit+1).all()).results;
   const page=rows.slice(0,pageLimit), runs=[];
   for (const row of page) {
     const run=await runResponse(db,row,digest,Math.floor(Date.now()/1000));

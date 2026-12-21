@@ -1,12 +1,14 @@
 // Local-only Workflow fixture with synthetic credentials and private Core.
 import {WorkflowEntrypoint} from 'cloudflare:workers';
 import {exportState} from '../../workers/core/export-state.mjs';
+import {tokenDigest} from '../../workers/core/export-access.mjs';
 import {runExport} from '../../workers/export/local-workflow.mjs';
 import {r2Objects} from '../../workers/export/r2-objects.mjs';
 import {scheduledRecovery} from '../../workers/export/scheduled-recovery.mjs';
 import {privateExportReader} from '../../workers/export/private-access.mjs';
 import {recoveryDiagnostics} from '../../workers/export/recovery-diagnostics.mjs';
-import {claimScheduled} from './workflow-claims.mjs';
+import {claimScheduled} from '../../workers/core/export-claims.mjs';
+import {reconcileExport,controlExport} from '../../workers/export/recovery-orchestrator.mjs';
 
 // Synchronize the external PATCH with a real replacement, without sleeping
 // until an assumed stage or editing the lease from the test runner.
@@ -75,39 +77,7 @@ export default {
     if (event.cron !== '* * * * *' || !Number.isSafeInteger(event.scheduledTime)) throw Error('unexpected scheduled event');
     await scheduledRecovery({state:exportState(env.DB),principal:'owner',now:Math.floor(event.scheduledTime/1000),limit:10,start:async id=>{
       if (env.RECOVER_EXPIRED==='yes') {
-        // A stalled instance may still report running. Only a new Workflow
-        // for the exact expired fence can attempt a replacement. The ledger
-        // claim remains authoritative if the original wakes up concurrently.
-        const control=await recoveryDiagnostics(env.DB).get(id);
-        if (control?.desired!=='running') return;
-        const job=await exportState(env.DB).get(id);
-        if (job?.status!=='running' || !Number.isSafeInteger(job.claimExpires) ||
-            job.claimExpires>Math.floor(Date.now()/1000)) return;
-        // A revoked owner can be older than the immediately preceding fence.
-        // Inspect the holder recorded by the ledger, never a guessed instance.
-        if (!Number.isSafeInteger(job.fence) || job.fence<1 || typeof job.claimOwner!=='string') return;
-        if (job.claimOwner!==id) {
-          const prefix=id+'-recovery-';
-          const generation=Number(job.claimOwner.slice(prefix.length));
-          if (!Number.isSafeInteger(generation) || generation<1 || generation>=job.fence ||
-              job.claimOwner!==prefix+generation) return;
-        }
-        const holder=await ctx.exports.ExportFixture.get(job.claimOwner);
-        const {status}=await holder.status();
-        // Explicit resume authorizes a fresh fence. Never reactivate the paused
-        // instance with its revoked lease, even if the resume reply was lost.
-        const resumed=status==='paused' && job.claimExpires===0 && control.version>0;
-        if (!resumed && !['running','errored','terminated'].includes(status)) return;
-        const replacement=id+'-recovery-'+job.fence;
-        const expected={owner:job.claimOwner,fence:job.fence,version:control.version};
-        try {
-          await ctx.exports.ExportFixture.create({id:replacement,params:{jobId:id,expected}});
-        } catch {
-          // A concurrent tick may have created the exact same instance.
-          // Reconcile its existence, never retry with a fresh identity.
-          const duplicate=await ctx.exports.ExportFixture.get(replacement);
-          await duplicate.status();
-        }
+        await reconcileExport({id,state:exportState(env.DB),controls:recoveryDiagnostics(env.DB),workflows:ctx.exports.ExportFixture,now:Math.floor(Date.now()/1000)});
         return;
       }
       try { await ctx.exports.ExportFixture.create({id,params:{jobId:id}}); }
@@ -136,20 +106,7 @@ export default {
     const instance=await ctx.exports.ExportFixture.get(id);
     if (request.method==='PATCH') {
       if (_env.RECOVER_EXPIRED==='yes') {
-        const controls=recoveryDiagnostics(_env.DB);
-        const desired=new URL(request.url).searchParams.get('desired');
-        const version=/^"(0|[1-9][0-9]*)"$/.exec(request.headers.get('if-match') ?? '')?.[1];
-        if (!['paused','running'].includes(desired) || !Number.isSafeInteger(Number(version))) {
-          return new Response('version and desired state required',{status:400});
-        }
-        const control=await controls.get(id);
-        if (!control || control.desired===desired || control.version!==Number(version) ||
-            !await controls.set(id,Number(version),desired)) return new Response('stale control',{status:409});
-        // Resume is persisted first. The scheduler reconciles running intent
-        // from D1, independent of the caller receiving the response.
-        if (desired==='running') return Response.json({desired,version:control.version+1});
-        if ((await instance.status()).status!=='paused') await instance.pause();
-        return Response.json(await instance.status());
+        return controlExport({request,id,controls:recoveryDiagnostics(_env.DB),digest:await tokenDigest(request.headers.get('authorization')),now:Math.floor(Date.now()/1000)});
       }
       await instance.pause();
       await instance.resume();
