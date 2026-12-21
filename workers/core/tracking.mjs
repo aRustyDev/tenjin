@@ -20,7 +20,7 @@ const goodText = (value, max) => typeof value === 'string' && value.length > 0 &
 
 // The historical PoC and T02 witnesses deliberately stop before migration 0018.
 async function lifecycleEnabled(db) {
-  return !!await db.prepare("SELECT 1 FROM sqlite_master WHERE type='view' AND name='runs_with_state'").first();
+  return !!await db.prepare("SELECT 1 FROM sqlite_master WHERE type='view' AND name='runs_with_state'").bind().first();
 }
 
 // Private Browser interface. Every result, aggregate and suggestion derives

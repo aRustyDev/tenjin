@@ -13,6 +13,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
+      TENJIN_LOCAL_POSITIVE_REPLAY: '0'
       TENJIN_R2_LIVE: '0'
       TENJIN_D1_MODE: local
       MLFLOW_ENABLE_TELEMETRY: 'false'

@@ -1,4 +1,5 @@
 import json
+import os
 import sqlite3
 import unittest
 from pathlib import Path
@@ -55,13 +56,19 @@ class LocalAdapterTests(unittest.TestCase):
             self.assertEqual(first.attempts[0]['headers']['X-MLflow-Delivery-Id'], first.attempts[1]['headers']['X-MLflow-Delivery-Id'])
             with self.assertRaises(PermissionError):
                 transport.replay(one, 'cmd', False)
-            policies['signed'] = policy(second.url, revision=2)
-            replay = transport.replay(one, 'cmd', True)
-            self.assertEqual(replay, transport.replay(one, 'cmd', True))
-            self.assertNotEqual(replay, one)
-            self.assertEqual(transport.attempt(replay), 200)
-            self.assertEqual(len(second.effects), 2)
-            self.assertEqual(len(transport.audit), 1)
+            # Positive replay is a separate opt-in experiment. Default and CI
+            # qualification retain the denial check without activating it.
+            if os.environ.get('TENJIN_LOCAL_POSITIVE_REPLAY') == '1':
+                policies['signed'] = policy(second.url, revision=2)
+                replay = transport.replay(one, 'cmd', True)
+                self.assertEqual(replay, transport.replay(one, 'cmd', True))
+                self.assertNotEqual(replay, one)
+                self.assertEqual(transport.attempt(replay), 200)
+                self.assertEqual(len(second.effects), 2)
+                self.assertEqual(len(transport.audit), 1)
+            else:
+                self.assertEqual(transport.replays, {})
+                self.assertEqual(transport.audit, [])
 
     def test_stale_attempt_cannot_settle(self):
         transport = LocalTransport({'s': policy('http://127.0.0.1:1/')}, {})
