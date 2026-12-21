@@ -5,6 +5,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {createHash} from 'node:crypto';
+import {installControls,claimScheduled} from './workflow-claims.mjs';
+import {recoveryDiagnostics} from '../../workers/export/recovery-diagnostics.mjs';
 import {exportState} from '../../workers/core/export-state.mjs';
 import {runExport,streamExport} from '../../workers/export/local-workflow.mjs';
 import {r2Objects} from '../../workers/export/r2-objects.mjs';
@@ -13,19 +15,27 @@ if (!process.env.MINIFLARE_MODULE || process.env.TENJIN_R2_LIVE!=='0') throw Err
 const {Miniflare}=await import(pathToFileURL(process.env.MINIFLARE_MODULE).href);
 const takeover=process.argv[2]==='--takeover';
 const paused=process.argv[2]==='--scheduled-paused';
-const repeat=process.argv[2]==='--scheduled-repeat';
-const scheduled=repeat || paused || process.argv[2]==='--scheduled-recovery';
-const retryBoundary=scheduled || ['--retry-boundary','--resume-control'].includes(process.argv[2]);
+const failedRepairs=process.argv[2]==='--scheduled-repeat' ? 3 : 0;
+const pauseAt=['before-claim','after-claim','before-ready'].find(phase=>process.argv[2]==='--pause-'+phase);
+const scheduled=!!pauseAt || failedRepairs>0 || paused || process.argv[2]==='--scheduled-recovery';
+const uninterrupted=process.argv[2]==='--uninterrupted';
+const retryBoundary=scheduled || uninterrupted || ['--retry-boundary','--resume-control'].includes(process.argv[2]);
 const resumeControl=process.argv[2]==='--resume-control';
 assert.equal(process.argv.length,(takeover || retryBoundary) ? 3 : 2);
-const files=['tests/t06/workflow-worker.mjs','workers/core/export-state.mjs','workers/export/scheduled-recovery.mjs','workers/export/local-workflow.mjs','workers/export/r2-objects.mjs','workers/export/private-access.mjs','tests/t06/access-core-worker.mjs','workers/core/export-access.mjs'];
+const files=['tests/t06/workflow-worker.mjs','tests/t06/workflow-claims.mjs','workers/export/recovery-diagnostics.mjs','workers/core/export-state.mjs','workers/export/scheduled-recovery.mjs','workers/export/local-workflow.mjs','workers/export/r2-objects.mjs','workers/export/private-access.mjs','tests/t06/access-core-worker.mjs','workers/core/export-access.mjs'];
 const modules=Object.fromEntries(await Promise.all(files.map(async file=>[file,{type:'esm',contents:await readFile(file,'utf8') }])));
 const directory=await mkdtemp(join(tmpdir(),'tenjin-workflow-restart-'));
 const token='fixture-workflow-owner-token-123456';
 const config={host:'127.0.0.1',resourcePersistencePath:directory,workers:[
-  {config:{name:'t06-workflow',compatibilityDate:'2026-12-06',manifest:{mainModule:'tests/t06/workflow-worker.mjs',modules},exports:{ExportFixture:{type:'workflow',name:'t06-export-workflow'}},env:{DB:{type:'d1',id:'t06-wf-db'},EXPORTS:{type:'r2',name:'t06-wf-r2'},CORE:{type:'worker',worker:'core'},FIXTURE_BEARER:{type:'text',value:`Bearer ${token}`},FAIL_REPLACEMENT:{type:'text',value:repeat?'yes':'no'},RECOVER_EXPIRED:{type:'text',value:scheduled?'yes':'no'},RETRY_DELAY:{type:'text',value:retryBoundary?'10 seconds':'1 second'}}}},
+  {config:{name:'t06-workflow',compatibilityDate:'2026-12-06',manifest:{mainModule:'tests/t06/workflow-worker.mjs',modules},exports:{ExportFixture:{type:'workflow',name:'t06-export-workflow'}},env:{DB:{type:'d1',id:'t06-wf-db'},EXPORTS:{type:'r2',name:'t06-wf-r2'},CORE:{type:'worker',worker:'core'},FIXTURE_BEARER:{type:'text',value:`Bearer ${token}`},PAUSE_AT:{type:'text',value:pauseAt ?? 'off'},FAIL_REPLACEMENTS:{type:'text',value:String(failedRepairs)},RECOVER_EXPIRED:{type:'text',value:scheduled?'yes':'no'},RETRY_DELAY:{type:'text',value:retryBoundary?'10 seconds':'1 second'}}}},
   {config:{name:'core',compatibilityDate:'2026-12-06',manifest:{mainModule:'tests/t06/access-core-worker.mjs',modules},env:{DB:{type:'d1',id:'t06-wf-db'}}}},
 ]};
+function retrySnapshot() {
+  const probe=spawnSync('python3',['tests/t06/workflow-retry-probe.py',directory],{encoding:'utf8'});
+  if (probe.status===1) return null;
+  assert.equal(probe.status,0,'retry metadata unavailable');
+  return JSON.parse(probe.stdout);
+}
 let mf;
 try {
   mf=new Miniflare(config);
@@ -35,6 +45,7 @@ try {
     const sql=(await readFile(file,'utf8')).replace(/^\s*--.*$/gm,'');
     await db.batch(sql.match(/\s*(?:CREATE TRIGGER\b[\s\S]*?\bEND|[^;]+);/g).map(s=>db.prepare(s)));
   }
+  if (scheduled) await installControls(db);
   await db.prepare('CREATE TABLE fixture_faults(job_id TEXT PRIMARY KEY)').run();
   await db.prepare('CREATE TABLE fixture_revocations(job_id TEXT PRIMARY KEY)').run();
   await db.prepare('CREATE TABLE fixture_cas_revocations(job_id TEXT PRIMARY KEY)').run();
@@ -60,22 +71,24 @@ try {
     // A fault marker precedes the exception; require the persisted failure and retry.
     let observed=false;
     for (let i=0;i<100;i++) {
-      const probe=spawnSync('python3',['tests/t06/workflow-retry-probe.py',directory],{encoding:'utf8'});
-      if (probe.status===0) { observed=true; break; }
+      const retry=retrySnapshot();
+      if (retry?.pending && !retry.due && retry.attempts===1) { observed=true; break; }
       await new Promise(resolve=>setTimeout(resolve,25));
     }
     assert.equal(observed,true,'persisted retry boundary not observed');
-    console.log('PASS persisted attempt failure and retry queue before restart');
+    console.log('PASS persisted attempt failure and retry queue before interruption boundary');
   }
   const first=await exportState(db).getChunk(job.id,0);
   assert.equal(first.count,100);
   const original=await exportState(db).get(job.id);
   assert.equal(original.status,'running');
-  await mf.dispose(); mf=null;
-  mf=new Miniflare(config);
-  db=await mf.getD1Database('DB','t06-workflow');
-  worker=await mf.getWorker('t06-workflow');
-  const state=exportState(db);
+  if (!uninterrupted) {
+    await mf.dispose(); mf=null;
+    mf=new Miniflare(config);
+    db=await mf.getD1Database('DB','t06-workflow');
+    worker=await mf.getWorker('t06-workflow');
+  }
+  let state=exportState(db);
   if (resumeControl) await worker.fetch(new Request(url,{method:'PATCH'}));
   assert.deepEqual(await state.getChunk(job.id,0),first);
   if (scheduled) {
@@ -91,33 +104,114 @@ try {
     assert.equal(await state.getChunk(job.id,1),null);
     await tick();
     assert.deepEqual(await state.get(job.id),original);
-    const reader=privateExportReader(await mf.getWorker('core'),`Bearer ${token}`);
-    const objects=r2Objects(await mf.getR2Bucket('EXPORTS','t06-workflow'));
+    let reader=privateExportReader(await mf.getWorker('core'),`Bearer ${token}`);
+    let objects=r2Objects(await mf.getR2Bucket('EXPORTS','t06-workflow'));
     await assert.rejects(streamExport(job.id,`Bearer ${token}`,{state,reader,objects}),/export unavailable/);
+    let previous=original;
+    const superseded=[original];
+    const change=(desired,version)=>worker.fetch(new Request(url+'&desired='+desired,{
+      method:'PATCH',headers:{'if-match':'"'+version+'"'},
+    }));
     if (paused) {
-      const response=await worker.fetch(new Request(url,{method:'PATCH'}));
+      const response=await change('paused',0);
       assert.equal((await response.json()).status,'paused');
     }
     await new Promise(resolve=>setTimeout(resolve,original.claimExpires*1000-Date.now()+100));
-    await Promise.all([tick(),tick()]);
-    if (paused) {
-      assert.equal((await (await worker.fetch(new Request(url))).json()).status,'paused');
+    if (!paused) {
+      // Stale snapshots cannot take ownership even when the lease has expired.
+      for (const override of [{owner:'other'},{version:1},{fence:original.fence+1}]) {
+        const expected={owner:original.claimOwner,fence:original.fence,version:0,...override};
+        assert.equal(await claimScheduled(db,job.id,job.id+'-recovery-'+expected.fence,clock(),300,expected),null);
+      }
       assert.deepEqual(await state.get(job.id),original);
-      assert.equal(await state.getIntent(job.id,1),intent);
-      assert.equal(await state.getChunk(job.id,1),null);
+    }
+    await Promise.all([tick(),tick()]);
+    if (paused || pauseAt) {
+      const replacement=job.id+'-recovery-'+original.fence;
+      const claimed=pauseAt==='after-claim' || pauseAt==='before-ready';
+      if (pauseAt) {
+        const barrier=()=>db.prepare('SELECT phase FROM fixture_barrier WHERE job_id=?').bind(job.id).first();
+        for (let i=0;i<200 && !await barrier();i++) await new Promise(resolve=>setTimeout(resolve,25));
+        assert.equal((await barrier())?.phase,pauseAt);
+        const atPause=await state.get(job.id);
+        assert.equal(atPause.fence,original.fence+Number(claimed));
+        assert.equal(atPause.claimOwner,claimed ? replacement : original.claimOwner);
+        if (claimed) superseded.push(atPause);
+        assert.equal((await change('paused',0)).status,200);
+        const status=async()=>(await (await worker.fetch(new Request('http://local.test/?id='+replacement))).json()).status;
+        for (let i=0;i<150 && await status()!=='errored';i++) await new Promise(resolve=>setTimeout(resolve,50));
+        assert.equal(await status(),'errored');
+      }
+      assert.equal((await (await worker.fetch(new Request(url))).json()).status,'paused');
+      const controls=recoveryDiagnostics(db);
+      assert.deepEqual(await controls.get(job.id),{desired:'paused',version:1});
+      const held=await state.get(job.id);
+      assert.equal(held.status,'running');
+      assert.equal(held.fence,original.fence+Number(claimed)+1);
+      assert.equal(held.claimExpires,0);
+      assert.equal(held.manifest,null);
+      assert.equal((await change('running',0)).status,409);
+      assert.equal((await worker.fetch(new Request(url+'&desired=running',{method:'PATCH'}))).status,400);
+      const delayed={owner:held.claimOwner,fence:held.fence,version:1};
+      assert.equal(await claimScheduled(db,job.id,job.id+'-recovery-'+held.fence,clock(),300,delayed),null);
+      await Promise.all([tick(),tick()]);
+      assert.deepEqual(await state.get(job.id),held);
+      assert.deepEqual(await state.getChunk(job.id,0),first);
+      if (pauseAt==='before-ready') {
+        assert.equal((await state.getChunk(job.id,1)).count,1);
+        assert.equal(await state.getIntent(job.id,1),null);
+      } else {
+        assert.equal(await state.getIntent(job.id,1),intent);
+        assert.equal(await state.getChunk(job.id,1),null);
+      }
+      assert.equal(await db.prepare('SELECT count(*) AS n FROM fixture_ready').first('n'),0);
       await assert.rejects(streamExport(job.id,`Bearer ${token}`,{state,reader,objects}),/export unavailable/);
-      console.log('PASS already paused Workflow held across expiry and duplicate scheduled ticks');
-    } else {
-      let previous=original;
-      if (repeat) {
-        // Crash the first repair after its claim, before consuming the intent.
-        const failedId=job.id+'-recovery-'+original.fence;
+      console.log('PASS durable pause held through duplicate ticks and denied publication:',pauseAt ?? 'already-paused');
+      if (pauseAt) {
+        // A second pause invalidates an old resume command. Lose the next
+        // successful resume response and restart before any recovery tick.
+        assert.equal((await change('running',1)).status,200);
+        assert.equal((await change('paused',2)).status,200);
+        assert.equal((await change('running',1)).status,409);
+        assert.deepEqual(await controls.get(job.id),{desired:'paused',version:3});
+        await tick();
+        previous=await state.get(job.id);
+        assert.equal(previous.fence,held.fence+1);
+        const lost=await change('running',3);
+        await lost.body?.cancel();
+        await mf.dispose(); mf=null;
+        mf=new Miniflare(config);
+        db=await mf.getD1Database('DB','t06-workflow');
+        worker=await mf.getWorker('t06-workflow');
+        state=exportState(db);
+        reader=privateExportReader(await mf.getWorker('core'),`Bearer ${token}`);
+        objects=r2Objects(await mf.getR2Bucket('EXPORTS','t06-workflow'));
+        assert.deepEqual(await recoveryDiagnostics(db).get(job.id),{desired:'running',version:4});
+        assert.equal((await (await worker.fetch(new Request(url))).json()).status,'paused');
+        assert.equal((await change('running',3)).status,409);
+        const stale={owner:previous.claimOwner,fence:previous.fence,version:3};
+        assert.equal(await claimScheduled(db,job.id,job.id+'-recovery-'+previous.fence,clock(),300,stale),null);
+        assert.equal(await claimScheduled(db,job.id,replacement,clock(),300,
+          {owner:original.claimOwner,fence:original.fence,version:0}),null);
+        assert.deepEqual(await state.get(job.id),previous);
+        await assert.rejects(streamExport(job.id,`Bearer ${token}`,{state,reader,objects}),/export unavailable/);
+        await Promise.all([tick(),tick()]);
+      }
+    }
+    if (!paused) {
+      for (let failure=1;failure<=failedRepairs;failure++) {
+        // Every injected crash occurs after its claim and before intent use.
+        const failedId=job.id+'-recovery-'+previous.fence;
         const failedStatus=async()=>(await (await worker.fetch(new Request('http://local.test/?id='+failedId))).json()).status;
         for(let i=0;i<50 && await failedStatus()!=='errored';i++) await new Promise(resolve=>setTimeout(resolve,50));
         assert.equal(await failedStatus(),'errored');
         previous=await state.get(job.id);
-        assert.equal(previous.fence,original.fence+1);
+        assert.equal(previous.fence,original.fence+failure);
         assert.equal(previous.claimOwner,failedId);
+        for (const prior of superseded) {
+          await assert.rejects(state.assertClaim(job.id,prior.claimOwner,prior.fence,clock()),/claim lost/);
+        }
+        superseded.push(previous);
         assert.ok(previous.claimExpires>clock());
         await tick();
         assert.deepEqual(await state.get(job.id),previous);
@@ -140,9 +234,11 @@ try {
       const ready=await state.get(job.id);
       assert.equal(ready.status,'ready');
       assert.equal(ready.fence,previous.fence+1);
-      if (repeat) await assert.rejects(state.assertClaim(job.id,previous.claimOwner,previous.fence,clock()),/claim lost/);
+      assert.equal(await db.prepare('SELECT count(*) AS n FROM fixture_ready').first('n'),1);
+      for (const prior of superseded) {
+        await assert.rejects(state.assertClaim(job.id,prior.claimOwner,prior.fence,clock()),/claim lost/);
+      }
       assert.equal(ready.manifest.key,`${job.id}/attempts/${ready.fence}/manifest`);
-      await assert.rejects(state.assertClaim(job.id,original.claimOwner,original.fence,clock()),/claim lost/);
       assert.deepEqual(await state.getChunk(job.id,0),first);
       const second=await state.getChunk(job.id,1);
       assert.equal(second.count,1);
@@ -153,7 +249,8 @@ try {
       assert.deepEqual(await state.get(job.id),ready);
       assert.deepEqual(await new Response(await streamExport(job.id,`Bearer ${token}`,{state,reader,objects})).json(),
         Array.from({length:101},(_,i)=>({id:`allowed-${i+1}`})));
-      if (repeat) console.log('PASS failed replacement fenced and original checkpoint retained');
+      if (failedRepairs) console.log('PASS consecutive failed repairs fenced:',failedRepairs);
+      if (pauseAt) console.log('PASS durable resume after lost response, stale controls and runtime restart');
       console.log('PASS local scheduled recovery after lease expiry, duplicate ticks, original intent and 101 rows');
     }
   } else if (takeover) {
@@ -212,11 +309,26 @@ try {
       if(status.status==='complete'||status.status==='errored') break;
       await new Promise(resolve=>setTimeout(resolve,100));
     }
+    if (retryBoundary) {
+      const retry=retrySnapshot();
+      assert.ok(retry,'persisted page retry missing after observation');
+      console.log(JSON.stringify({uninterrupted,resumeControl,retry}));
+      if (status.status==='complete') {
+        assert.equal(retry.successes,1);
+        assert.equal(retry.pending,false);
+      }
+    }
     if (status.status!=='complete') {
-      console.log(`BLOCKED local Workflow did not complete within 15 seconds after runtime restart (status ${status.status})`);
+      console.log(`BLOCKED local Workflow did not complete in observation window (status ${status.status})`);
       // Diagnose the persisted checkpoint without nudging the Workflow or
       // granting a replacement lease. Keep identifiers and page bodies private.
       const current=await state.get(job.id);
+      if (current.status!=='ready') {
+        await assert.rejects(streamExport(job.id,`Bearer ${token}`,{
+          state,reader:privateExportReader(await mf.getWorker('core'),`Bearer ${token}`),
+          objects:r2Objects(await mf.getR2Bucket('EXPORTS','t06-workflow')),
+        }),/export unavailable/);
+      }
       const second=await state.getChunk(job.id,1);
       console.log(JSON.stringify({ledgerStatus:current.status,
         leaseActive:current.claimExpires>Math.floor(Date.now()/1000),
@@ -234,7 +346,7 @@ try {
         state,reader:privateExportReader(await mf.getWorker('core'),`Bearer ${token}`),
         objects:r2Objects(await mf.getR2Bucket('EXPORTS','t06-workflow')),
       })).json(),Array.from({length:101},(_,i)=>({id:`allowed-${i+1}`})));
-      console.log(resumeControl ? 'PASS explicit pause/resume control after persisted retry and restart' : 'PASS automatic local Workflow runtime restart after page checkpoint and lost acknowledgement');
+      console.log(uninterrupted ? 'PASS uninterrupted retry with 101 rows' : resumeControl ? 'PASS explicit pause/resume control after persisted retry and restart' : 'PASS automatic local Workflow runtime restart after page checkpoint and lost acknowledgement');
     }
   }
 } finally {await mf?.dispose();await rm(directory,{recursive:true,force:true});}

@@ -1,8 +1,21 @@
 import { readJson } from './artifacts.mjs';
 
-// PoC Registry supports only managed run directories and numeric version roots.
+// The local Prototype adds scoped Registry writes with migration 0017.
 const prefix = '/api/2.0/mlflow/';
+const mutations = new Map([
+  ['POST registered-models/rename', ['registered_model.renamed','new_name']],
+  ['PATCH registered-models/update', ['registered_model.updated','description']],
+  ['DELETE registered-models/delete', ['registered_model.deleted']],
+  ['POST registered-models/set-tag', ['registered_model_tag.set','key','value']],
+  ['DELETE registered-models/delete-tag', ['registered_model_tag.deleted','key']],
+  ['PATCH model-versions/update', ['model_version.updated','version','description']],
+  ['DELETE model-versions/delete', ['model_version.deleted','version']],
+  ['POST model-versions/set-tag', ['model_version_tag.set','version','key','value']],
+  ['DELETE model-versions/delete-tag', ['model_version_tag.deleted','version','key']],
+  ['DELETE registered-models/alias', ['model_version_alias.deleted','alias']],
+]);
 export const registryRoutes = new Set([
+  ...mutations.keys(), 'GET model-versions/search',
   'POST registered-models/create', 'GET registered-models/get', 'GET registered-models/search',
   'POST model-versions/create', 'GET model-versions/get',
   'GET model-versions/get-download-uri', 'POST registered-models/alias',
@@ -57,11 +70,64 @@ function externalSource(value) {
   } catch { return null; }
 }
 
-function versionResponse(row) {
-  return Response.json({ model_version: {
+function metadata(row) {
+  const result={creation_timestamp:row.created_at,last_updated_timestamp:row.updated_at ?? row.created_at};
+  if (row.description != null) result.description=row.description;
+  if (row.tags) result.tags=Object.entries(JSON.parse(row.tags)).map(([key,value])=>({key,value}));
+  return result;
+}
+
+function versionEntity(row) {
+  return {
     name: row.name, version: String(row.version), source: row.source, run_id: row.run_id,
-    creation_timestamp: row.created_at, last_updated_timestamp: row.created_at, status: 'READY',
-  } });
+    ...metadata(row), status: 'READY', ...(row.aliases ? {aliases:JSON.parse(row.aliases)} : {}),
+  };
+}
+const versionResponse = row => Response.json({model_version:versionEntity(row)});
+const versionColumns = `v.*, (SELECT json_group_array(alias) FROM model_aliases a
+  WHERE a.name=v.name AND a.version=v.version) AS aliases`;
+
+async function mutate(db,digest,body,[action,...fields]) {
+  const {name,version,key,alias,new_name,description,value}=body;
+  if (Object.keys(body).some(field=>field!=='name' && !fields.includes(field)) ||
+      (fields.includes('version') && !validVersion(version)) ||
+      (fields.includes('alias') && !validAlias(alias)) ||
+      (fields.includes('new_name') && !validName(new_name)) ||
+      (fields.includes('description') && (typeof description!=='string' || description.length>16384)) ||
+      (fields.includes('key') && (typeof key!=='string' || !/^[a-zA-Z0-9_./ :_-]{1,250}$/.test(key) ||
+        key.startsWith('mlflow.prompt.') || key.split('/').some(part=>!part || part==='.' || part==='..'))) ||
+      (fields.includes('value') && (typeof value!=='string' || value.length>16384))) return invalid();
+  const rename=action==='registered_model.renamed';
+  const snapshot=rename || action==='registered_model.updated' || action==='model_version.updated';
+  const args=[crypto.randomUUID(),action,name,version==null?null:Number(version),key ?? alias ?? null,
+    new_name ?? description ?? value ?? null,Date.now(),digest,digest,name,'write'];
+  // An update returns persisted fields, including tags and alias membership.
+  // A write-only grant must neither expose those fields nor mutate on denial.
+  const grants=[modelScope];
+  if (snapshot) {grants.push(modelScope);args.push(digest,name,'read');}
+  if (rename) {
+    grants.push(modelScope,modelScope);
+    args.push(digest,new_name,'write',digest,new_name,'read');
+  }
+  const command=db.prepare(`INSERT INTO registry_command(id,actor,action,name,version,k,value,at)
+    SELECT ?,id,?,?,?,?,?,? FROM credentials WHERE digest=? AND ${grants.join(' AND ')} RETURNING id`).bind(...args);
+  // Keep mutation and its response snapshot in one D1 transaction. Grants
+  // must still hold when the command is inserted, including both rename names.
+  const statements=[command];
+  if (rename || action==='registered_model.updated') {
+    const target=new_name ?? name;
+    statements.push(db.prepare(`SELECT * FROM registered_models WHERE name=? AND ${modelScope}`)
+      .bind(target,digest,target,'read'));
+  } else if (action==='model_version.updated') {
+    statements.push(db.prepare(`SELECT ${versionColumns} FROM model_versions v JOIN runs r ON r.run_id=v.run_id
+      WHERE v.name=? AND v.version=? AND ${modelScope} AND ${sourceScope}`).bind(name,Number(version),digest,name,'read',digest));
+  }
+  const [write,read]=await db.batch(statements);
+  if (!write.results.length) return denied();
+  if (!read) return Response.json({});
+  const row=read.results[0];
+  if (!row) return missing();
+  return version==null ? Response.json({registered_model:{name:row.name,...metadata(row)}}) : versionResponse(row);
 }
 
 const acceptedFields = {
@@ -74,7 +140,8 @@ export async function registryRequest(request, db, digest, cursorKey) {
   const url = new URL(request.url);
   const path = url.pathname.slice(prefix.length);
   if (path === 'registered-models/search') return searchModels(url, db, digest, cursorKey);
-  const write = request.method === 'POST';
+  if (path === 'model-versions/search') return searchVersions(url, db, digest, cursorKey);
+  const write = request.method !== 'GET';
   let body;
   try {
     body = write ? await readJson(request) : Object.fromEntries(url.searchParams);
@@ -82,10 +149,12 @@ export async function registryRequest(request, db, digest, cursorKey) {
   if (!validName(body?.name)) return invalid();
   const { name, alias, version } = body;
   const scope = [digest, name, write ? 'write' : 'read'];
-  if (write && Object.keys(body).some(key => !acceptedFields[path].includes(key))) return invalid();
+  const mutation=mutations.get(request.method+' '+path);
+  if (write && !mutation && Object.keys(body).some(key => !acceptedFields[path].includes(key))) return invalid();
 
   try {
     if (!await db.prepare(`SELECT 1 WHERE ${modelScope}`).bind(...scope).first()) return denied();
+    if (mutation) return await mutate(db,digest,body,mutation);
     if (path === 'registered-models/create' || path === 'registered-models/get') {
       const row = write
         ? await db.prepare(`INSERT INTO registered_models(name,created_at,actor_id) SELECT ?,?,(SELECT id FROM credentials WHERE digest=?) WHERE ${modelScope} RETURNING *`)
@@ -93,7 +162,7 @@ export async function registryRequest(request, db, digest, cursorKey) {
         : await db.prepare(`SELECT * FROM registered_models WHERE name=? AND ${modelScope}`)
           .bind(name, ...scope).first();
       if (!row) return write ? denied() : missing();
-      return Response.json({ registered_model: { name, creation_timestamp: row.created_at, last_updated_timestamp: row.created_at } });
+      return Response.json({registered_model:{name,...metadata(row)}});
     }
 
     if (path === 'model-versions/create') {
@@ -120,8 +189,12 @@ export async function registryRequest(request, db, digest, cursorKey) {
         source = {run:body.run_id, directory:'external'};
       }
       if (!source || (body.run_id !== undefined && body.run_id !== source.run)) return invalid();
+      const migrated=await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='registry_version_floor'").bind().first();
+      const next=migrated
+        ? '(SELECT coalesce((SELECT last_version FROM registry_version_floor WHERE name=m.name),0)+1)'
+        : '(SELECT coalesce(max(version),0)+1 FROM model_versions WHERE name=m.name)';
       const row = await db.prepare(`INSERT INTO model_versions(name, version, run_id, source, directory, created_at, actor_id${modelId ? ', model_id' : ''}${external ? ', source_kind' : ''})
-        SELECT m.name, (SELECT coalesce(max(version),0)+1 FROM model_versions WHERE name=m.name), r.run_id, ?, ?, ?, (SELECT id FROM credentials WHERE digest=?)${modelId ? ', ?' : ''}${external ? ", 'external'" : ''}
+        SELECT m.name, ${next}, r.run_id, ?, ?, ?, (SELECT id FROM credentials WHERE digest=?)${modelId ? ', ?' : ''}${external ? ", 'external'" : ''}
         FROM registered_models m JOIN runs r ON r.run_id=?
         WHERE m.name=? AND r.experiment_id=coalesce(?,r.experiment_id) AND ${modelScope} AND ${sourceScope}
           ${modelId ? 'AND EXISTS (SELECT 1 FROM logged_models lm WHERE lm.model_id=? AND lm.source_run_id=r.run_id AND lm.directory=?)' : ''}
@@ -138,14 +211,21 @@ export async function registryRequest(request, db, digest, cursorKey) {
     if (write) {
       const changed = await db.prepare(`INSERT INTO model_aliases(name,alias,version,actor_id)
         SELECT v.name,?,v.version,(SELECT id FROM credentials WHERE digest=?) ${visible} AND v.version=?
+        AND NOT EXISTS (SELECT 1 FROM model_aliases previous
+          JOIN model_versions old_version ON old_version.name=previous.name AND old_version.version=previous.version
+          JOIN runs old_run ON old_run.run_id=old_version.run_id
+          WHERE previous.name=v.name AND previous.alias=? AND NOT EXISTS (
+            SELECT 1 FROM credentials c JOIN permissions p ON p.credential_id=c.id
+            WHERE c.digest=? AND c.revoked=0 AND c.expires_at>unixepoch()
+              AND p.experiment_id=old_run.experiment_id AND p.action='read'))
         ON CONFLICT(name,alias) DO UPDATE SET version=excluded.version,actor_id=excluded.actor_id`)
-        .bind(alias, digest, name, ...scope, digest, Number(version)).run();
+        .bind(alias, digest, name, ...scope, digest, Number(version), alias, digest).run();
       return changed.meta.changes ? Response.json({}) : missing();
     }
     const target = aliasRoute
       ? '(SELECT version FROM model_aliases a WHERE a.name=v.name AND a.alias=?)'
       : '?';
-    const row = await db.prepare(`SELECT v.* ${visible} AND v.version=${target}`)
+    const row = await db.prepare(`SELECT ${versionColumns} ${visible} AND v.version=${target}`)
       .bind(name, ...scope, digest, aliasRoute ? alias : Number(version)).first();
     if (!row) return missing();
     if (path === 'model-versions/get-download-uri') {
@@ -156,11 +236,71 @@ export async function registryRequest(request, db, digest, cursorKey) {
     if (path === 'registered-models/create' && String(e).includes('UNIQUE constraint failed')) {
       return failure(400, 'RESOURCE_ALREADY_EXISTS', 'Model already exists');
     }
-    if (String(e).includes('empty model source')) return missing();
+    if (/empty model source|registry missing|source run deleted/.test(String(e))) return missing();
+    if (String(e).includes('registry name occupied')) return failure(400,'RESOURCE_ALREADY_EXISTS','Model already exists');
     if (String(e).includes('source purge pending')) return failure(409, 'INVALID_STATE', 'Source purge is pending');
     if (String(e).includes('invalid model directory')) return invalid();
     return failure(503, 'TEMPORARILY_UNAVAILABLE', 'Registry unavailable');
   }
+}
+
+// Version pages use an actor-bound cursor with a distinct domain. Every page
+// rechecks both the model and the source experiment in its data query.
+async function searchVersions(url,db,digest,cursorKey) {
+  const params=url.searchParams;
+  if ([...params.keys()].some(k=>!['filter','max_results','order_by','page_token'].includes(k) ||
+      params.getAll(k).length!==1)) return invalid();
+  const filter=params.get('filter') ?? '';
+  const match=/^\s*(name|run_id)\s*=\s*(['"])([a-zA-Z0-9_.-]{1,128})\2\s*$/.exec(filter);
+  const order=(params.get('order_by') ?? '').toLowerCase().trim();
+  const raw=params.get('max_results') ?? '10000';
+  if ((filter && !match) || (order && !/^version_number (asc|desc)$/.test(order)) ||
+      !/^[1-9][0-9]*$/.test(raw) || Number(raw)>200000) return invalid();
+  const limit=Math.min(100,Number(raw));
+  if (typeof cursorKey!=='string' || !/^[a-f0-9]{64}$/.test(cursorKey))
+    return failure(503,'TEMPORARILY_UNAVAILABLE','Search unavailable');
+  try {
+    const bytes=hex=>Uint8Array.from(hex.match(/../g),v=>parseInt(v,16));
+    const key=await crypto.subtle.importKey('raw',bytes(cursorKey),{name:'HMAC',hash:'SHA-256'},false,['sign','verify']);
+    const signed=data=>new TextEncoder().encode(JSON.stringify(['registry-versions',digest,filter,order,raw,data]));
+    let cursor=null;
+    if (params.has('page_token')) {
+      const token=/^([A-Za-z0-9+/=]{1,512})\.([a-f0-9]{64})$/.exec(params.get('page_token'));
+      if (!token || !await crypto.subtle.verify('HMAC',key,bytes(token[2]),signed(token[1]))) return invalid();
+      cursor=JSON.parse(atob(token[1]));
+    }
+    const active=await db.prepare('SELECT 1 FROM credentials WHERE digest=? AND revoked=0 AND expires_at>unixepoch()').bind(digest).first();
+    if (!active) return denied();
+    const args=[digest,digest];
+    let where='';
+    if (match) {where+=match[1]==='name'?' AND v.name=?':' AND v.run_id=?';args.push(match[3]);}
+    const byVersion=order!=='';
+    const asc=order.endsWith(' asc');
+    const updated='coalesce(v.updated_at,v.created_at)';
+    if (cursor) {
+      if (byVersion) {
+        where+=` AND (v.version ${asc?'>':'<'} ? OR (v.version=? AND v.name>?))`;
+        args.push(cursor.version,cursor.version,cursor.name);
+      } else {
+        where+=` AND (${updated}<? OR (${updated}=? AND (v.name>? OR (v.name=? AND v.version<?))))`;
+        args.push(cursor.time,cursor.time,cursor.name,cursor.name,cursor.version);
+      }
+    }
+    const sort=byVersion ? `v.version ${asc?'ASC':'DESC'},v.name` : `${updated} DESC,v.name,v.version DESC`;
+    const rows=(await db.prepare(`SELECT ${versionColumns} FROM model_versions v JOIN runs r ON r.run_id=v.run_id
+      JOIN model_permissions m ON m.name=v.name AND m.action='read'
+      JOIN credentials c ON c.id=m.credential_id
+      WHERE c.digest=? AND c.revoked=0 AND c.expires_at>unixepoch() AND ${sourceScope}${where}
+      ORDER BY ${sort} LIMIT ?`).bind(...args,limit+1).all()).results;
+    const result={model_versions:rows.slice(0,limit).map(versionEntity)};
+    if (rows.length>limit) {
+      const row=rows[limit-1];
+      const encoded=btoa(JSON.stringify({name:row.name,version:row.version,time:row.updated_at ?? row.created_at}));
+      const mac=await crypto.subtle.sign('HMAC',key,signed(encoded));
+      result.next_page_token=encoded+'.'+Array.from(new Uint8Array(mac),v=>v.toString(16).padStart(2,'0')).join('');
+    }
+    return Response.json(result,{headers:{'cache-control':'private, no-store'}});
+  } catch {return failure(503,'TEMPORARILY_UNAVAILABLE','Version search unavailable');}
 }
 
 // A cursor is bound to the credential and selected query. Current grants are
@@ -168,8 +308,8 @@ export async function registryRequest(request, db, digest, cursorKey) {
 async function searchModels(url, db, digest, cursorKey) {
   const params = url.searchParams;
   if (['max_results','page_token','filter'].some(k => params.getAll(k).length > 1)) return invalid();
-  // Current local Registry has no model tags, so the stock SDK's default
-  // non-prompt predicate matches every model. Revisit before adding tags.
+  // Prompt metadata is excluded from this Registry, so the stock SDK's
+  // default non-prompt predicate matches every admitted model.
   if ([...params.keys()].some(k => !['max_results', 'page_token', 'filter'].includes(k)) || !['', "tag.`mlflow.prompt.is_prompt` != 'true'"].includes(params.get('filter') || '')) return invalid();
   const rawLimit = params.get('max_results') || '100';
   if (!/^[1-9][0-9]*$/.test(rawLimit) || +rawLimit > 1000) return invalid();
@@ -193,12 +333,12 @@ async function searchModels(url, db, digest, cursorKey) {
   try {
     const active = await db.prepare('SELECT 1 FROM credentials WHERE digest=? AND revoked=0 AND expires_at>unixepoch()').bind(digest).first();
     if (!active) return denied();
-    const rows = (await db.prepare(`SELECT m.name,m.created_at FROM registered_models m
+    const rows = (await db.prepare(`SELECT m.* FROM registered_models m
       JOIN model_permissions p ON p.name=m.name AND p.action='read'
       JOIN credentials c ON c.id=p.credential_id
       WHERE c.digest=? AND c.revoked=0 AND c.expires_at>unixepoch() AND m.name>?
       ORDER BY m.name LIMIT ?`).bind(digest,after,limit+1).all()).results;
-    const page = rows.slice(0,limit).map(row => ({name:row.name,creation_timestamp:row.created_at,last_updated_timestamp:row.created_at}));
+    const page = rows.slice(0,limit).map(row => ({name:row.name,...metadata(row)}));
     const result = {registered_models:page};
     if (rows.length > limit) {
       const encoded = btoa(JSON.stringify({after:page.at(-1).name,limit,filter}));

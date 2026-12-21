@@ -10,16 +10,16 @@ version foreign-key pin. The fixture, database and loopback listener are dispose
 
 This does not qualify D1 or R2, a hosted Workflow, the stock SDK abort client,
 multiple storage profiles, external URIs, provider attachment headers or the
-unimplemented purge operation. The foreign-key assertion proves only catalog
+hosted purge operation. The foreign-key assertion proves only catalog
 deletion is prevented while a source pin exists. Complete those proofs for T04.
 
 The local profile test adds independently simulated storage bindings and checks
 that the signed operation fixes the selected profile. Unrecognized or missing
-bindings fail closed. The existing Core reservation path does not yet select,
-persist or send profiles, so this does not establish end-to-end bucket routing.
+bindings fail closed. The joined fixture below exercises Core reservation and
+profile selection with both local bindings.
 `node --test tests/t04/profile.test.mjs` also exercises a fixture-only validator
 for credential-free external references with a caller-provided scheme allowlist.
-The Registry still rejects these references and no external request is made.
+The separate Registry checks below use no external requests.
 
 ## Profiled generations and stock SDK recovery
 
@@ -37,10 +37,8 @@ failure after storage completes, verifies the actual MLflow SDK attempts abort,
 and reconciles one available generation. The download presigner test inspects
 the requested attachment disposition offline. Neither test uses live R2.
 
-This is partial T04 evidence. Exact-generation purge deletion and recovery,
-and hosted R2 and observability
-evidence remain open. The profiles test uses
-synthetic local storage, and the SDK test uses the legacy local binding.
+This is partial T04 evidence. Provider-level pin and purge races, hosted R2
+and deployed observability remain open. The SDK test uses synthetic storage.
 
 The migration enables external Registry references for S3, Azure Blob and
 Hugging Face. Authorized registrations require a source run. Query parameters, including
@@ -82,13 +80,27 @@ before making an SDK compatibility claim.
 The SDK abort fixture uses the shared synthetic report for both `model-weights`
 and `run-artifacts`. For each profile it injects a publication failure after
 storage completion, checks the SDK abort and private reconciliation, then uses
-the stock SDK to download and compare the report bytes. It uses disposable local
-D1, two loopback storage bindings and the profile column from migration 0006;
-it does not run the complete Registry migration or use hosted storage. The joined fixture then opens the local runs UI in headless Chrome and downloads the
-model-weights report through the same Gateway, Core, Transfer, D1 and storage
-bindings. It compares the browser bytes with the shared report and checks the
-recovered upload identity and object count remain unchanged. Set `CHROME` to the
-Chrome binary if needed. This is local evidence only; the UI uses a trusted
-fixture authentication binding.
+the stock SDK to download and compare the report bytes. It applies the ordered
+fresh, lineage and prototype manifests to disposable local D1. Two reconciliation
+calls must publish exactly once. Both profiles must preserve one generation,
+the intended storage binding and the report digest. Set `CHROME` to the
+headless browser binary. The browser uses trusted fixture authentication
+and checks scoped hydration, withdrawal before submission, and attachment
+download after restoring access. No hosted storage or identity is used.
+
+## Tracking artifact listings
+
+`GET /api/2.0/mlflow/artifacts/list` lists immediate children relative to a run.
+`GET /api/2.0/mlflow/logged-models/{model_id}/artifacts/directories` uses
+the logged model's source directory as its root. Each page checks the current
+experiment read grant and returns at most 100 children. The Core binding
+`SEARCH_CURSOR_KEY` signs continuations for the caller, route, resource and
+directory. Listings reflect current catalog contents. They issue no storage grants.
+
+The joined fixture parses both responses with MLflow 3.18.0 protobufs.
+`tests/t04/tracking-list.mjs` then seeds 101 catalog entries and checks
+continuation, tampering, grant withdrawal, denied cross-caller reuse and
+suppression of older generations beneath a purge tombstone. These checks
+do not qualify hosted storage, public deletion or provider concurrency.
 
 `node --test tests/t04/profile-pin-purge.test.mjs` composes local Gateway, Core, Transfer, Registry and two synthetic storage profiles. For each profile it uploads through the selected binding and exercises pin-before-purge and purge-before-pin through the Registry API and private purge primitive. These are ordered contention cases, not proof of simultaneous transactions or hosted R2 conditional deletion.

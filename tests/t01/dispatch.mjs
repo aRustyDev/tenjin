@@ -52,7 +52,7 @@ for (const {method, path, retry} of rows) {
   results.push({method,path,retry,forwarded:!!calls.length});
 }
 assert.equal(new Set(results.map(r => r.method+' '+r.path)).size,66);
-assert.equal(results.filter(r => r.forwarded).length,28);
+assert.equal(results.filter(r => r.forwarded).length,59);
 if (process.argv.length > 2) {
   assert.equal(process.argv.length,3,'Supply one Gateway matrix JSON file');
   const matrix = JSON.parse(readFileSync(process.argv[2],'utf8'));

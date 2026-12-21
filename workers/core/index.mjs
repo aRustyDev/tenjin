@@ -1,6 +1,6 @@
 import { observed } from '../observability.mjs';
 import { registryRequest, registryRoutes } from './registry.mjs';
-import { trackingRoutes, handleTracking, browserRunSearch } from './tracking.mjs';
+import { trackingRoutes, handleTracking, browserRunSearch, readExperiment } from './tracking.mjs';
 import { artifactRequest, expireUploads, reconcileUpload } from './artifacts.mjs';
 const json = (status, error_code, message) => Response.json({ error_code, message }, { status });
 const encoder = new TextEncoder();
@@ -40,7 +40,9 @@ export default {
     }
     // Keep the P05 synthetic identity probe available alongside the P07 routes.
     const isLegacyProbe = /^\/api\/2\.0\/mlflow-artifacts\/mpu\/create\/experiments\/[A-Za-z0-9_-]+$/.test(url.pathname);
-    if (!isLegacyProbe && (url.pathname === '/api/3.0/mlflow/server-info' || url.pathname.startsWith('/api/2.0/mlflow-artifacts/'))) {
+    const trackingList = request.method === 'GET' && (url.pathname === '/api/2.0/mlflow/artifacts/list' ||
+      /^\/api\/2\.0\/mlflow\/logged-models\/[A-Za-z0-9_-]{1,128}\/artifacts\/directories$/.test(url.pathname));
+    if (!isLegacyProbe && (trackingList || url.pathname === '/api/3.0/mlflow/server-info' || url.pathname.startsWith('/api/2.0/mlflow-artifacts/'))) {
       try { return await artifactRequest(request, env, digest) ?? json(404, 'ENDPOINT_NOT_FOUND', 'Unsupported endpoint'); }
       catch { return json(503, 'TEMPORARILY_UNAVAILABLE', 'Artifact service unavailable'); }
     }
@@ -48,6 +50,11 @@ export default {
       return registryRequest(request, env.DB, digest, env.SEARCH_CURSOR_KEY);
     }
     const now = Math.floor(Date.now() / 1000);
+    const modelWrite = /^(?:(?:PATCH|DELETE) [A-Za-z0-9_-]{1,128}|PATCH [A-Za-z0-9_-]{1,128}\/tags|DELETE [A-Za-z0-9_-]{1,128}\/tags\/[^/]+|POST [A-Za-z0-9_-]{1,128}\/params)$/;
+    const modelPath = '/api/2.0/mlflow/logged-models/';
+    if (url.pathname.startsWith(modelPath) && modelWrite.test(request.method+' '+url.pathname.slice(modelPath.length))) {
+      return handleTracking(request,env.DB,digest,now,env.SEARCH_CURSOR_KEY);
+    }
     if (trackingRoutes.has(`${request.method} ${url.pathname}`) || (request.method === 'GET' && /^\/api\/2\.0\/mlflow\/logged-models\/[A-Za-z0-9_-]{1,128}$/.test(url.pathname))) {
       return handleTracking(request, env.DB, digest, now, env.SEARCH_CURSOR_KEY);
     }
@@ -104,11 +111,9 @@ export default {
         .bind(digest, now, resource, action).first();
       if (!allowed) return json(403, 'PERMISSION_DENIED', 'Permission denied');
       if (action === 'upload') return json(501, 'NOT_IMPLEMENTED', 'Artifact transfer is not available');
-      const experiment = await env.DB.prepare(`SELECT experiment_id, name FROM experiments WHERE experiment_id = ? AND ${permitted}`)
-        .bind(resource, digest, now, resource, action).first();
-      if (!experiment) return json(404, 'RESOURCE_DOES_NOT_EXIST', 'Experiment not found');
-      return Response.json({ experiment });
-    } catch {
+      return await readExperiment(env.DB,digest,{id:resource});
+    } catch (reason) {
+      if (String(reason).includes('inactive experiment')) return json(400,'INVALID_PARAMETER_VALUE','Experiment is deleted');
       return json(503, 'TEMPORARILY_UNAVAILABLE', 'Core unavailable');
     }
   }),

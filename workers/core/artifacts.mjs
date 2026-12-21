@@ -115,9 +115,82 @@ async function pinnedArtifact(env, digest, action, decoded) {
   return response.ok ? Response.json(await response.json()) : unavailable();
 }
 
+// Tracking lists are relative to the run or logged-model root. These reads
+// require current source access and never issue a storage grant.
+async function trackingList(env, digest, params, modelId) {
+  const invalid = () => error(400, 'INVALID_PARAMETER_VALUE', 'Invalid artifact listing');
+  const pathKey = modelId ? 'artifact_directory_path' : 'path';
+  const allowed = modelId ? ['model_id', pathKey, 'page_token'] : ['run_id', 'run_uuid', pathKey, 'page_token'];
+  if ([...params.keys()].some(k => !allowed.includes(k) || params.getAll(k).length !== 1)) return invalid();
+  const id = modelId ?? params.get('run_id') ?? params.get('run_uuid');
+  if (!id || !/^[A-Za-z0-9_-]{1,128}$/.test(id) ||
+      allowed.some(key => key.endsWith('id') && params.has(key) && params.get(key) !== id)) return invalid();
+  const path = params.get(pathKey) ?? '';
+  if (path.length > 1024 || (path && path.split('/').some(part =>
+    !part || part === '.' || part === '..' || /[\\\x00-\x1f]/.test(part)))) return invalid();
+  const secret = env.SEARCH_CURSOR_KEY;
+  if (typeof secret !== 'string' || !/^[a-f0-9]{64}$/.test(secret)) return unavailable();
+  const bytes = hex => Uint8Array.from(hex.match(/../g), pair => parseInt(pair, 16));
+  const key = await crypto.subtle.importKey('raw', bytes(secret), {name:'HMAC',hash:'SHA-256'}, false, ['sign','verify']);
+  const signed = name => new TextEncoder().encode(JSON.stringify(['artifact-list-v1',digest,modelId?'model':'run',id,path,name]));
+  let after = '';
+  if (params.has('page_token')) {
+    const token = params.get('page_token');
+    if (!/^[a-f0-9]{64}\.[^/\\\x00-\x1f]{1,1024}$/.test(token)) return invalid();
+    after = token.slice(65);
+    if (!await crypto.subtle.verify('HMAC',key,bytes(token.slice(0,64)),signed(after))) return invalid();
+  }
+
+  // Resolve scope, latest visible generations and immediate children in one
+  // statement. A purge tombstone must not expose an older generation.
+  const pageSize = 100;
+  const {results} = await env.DB.prepare(`WITH scoped AS (
+    SELECT r.run_id, r.experiment_id, ${modelId ? 'm.directory' : "''"} AS directory
+    FROM runs r
+    ${modelId ? 'JOIN logged_models m ON m.source_run_id=r.run_id AND m.experiment_id=r.experiment_id' : ''}
+    JOIN permissions p ON p.experiment_id=r.experiment_id AND p.action='read'
+    JOIN credentials c ON c.id=p.credential_id AND c.revoked=0 AND c.expires_at>unixepoch()
+    WHERE c.digest=? AND ${modelId ? 'm.model_id' : 'r.run_id'}=?
+  ), target AS (
+    SELECT *, (CASE WHEN directory='' THEN '' ELSE directory || '/' END) || ? AS prefix FROM scoped
+  ), entries AS (
+    SELECT substr(path,length(t.prefix)+1) AS tail, size FROM artifact_uploads
+    JOIN target t ON t.run_id=artifact_uploads.run_id AND t.experiment_id=artifact_uploads.experiment_id
+    WHERE state='available' AND substr(path,1,length(t.prefix))=t.prefix AND ${currentGeneration}
+  ), children AS (
+    SELECT CASE WHEN instr(tail,'/')=0 THEN tail ELSE substr(tail,1,instr(tail,'/')-1) END AS name,
+      instr(tail,'/')>0 AS is_dir, size FROM entries
+  ), page AS (
+    SELECT name,max(is_dir) AS is_dir,max(size) AS size FROM children
+    WHERE name>? GROUP BY name ORDER BY name LIMIT ?
+  )
+  SELECT s.*, p.* FROM scoped s LEFT JOIN page p ON 1 ORDER BY p.name`)
+    .bind(digest,id,path ? path+'/' : '',after,pageSize+1).all();
+  if (!results.length) return error(404,'RESOURCE_DOES_NOT_EXIST','Artifact root not found');
+  const {experiment_id,run_id,directory} = results[0];
+  const root_uri = `mlflow-artifacts:/experiments/${experiment_id}/runs/${run_id}/artifacts` + (directory ? '/'+directory : '');
+  const files = results.slice(0,pageSize).filter(row => row.name !== null).map(row => ({
+    path: path ? path+'/'+row.name : row.name, is_dir: !!row.is_dir,
+    ...(!row.is_dir && row.size !== null ? {file_size:row.size} : {}),
+  }));
+  const body = {root_uri,files};
+  if (results.length > pageSize) {
+    const last = results[pageSize-1].name;
+    const mac = await crypto.subtle.sign('HMAC',key,signed(last));
+    body.next_page_token = Array.from(new Uint8Array(mac), b=>b.toString(16).padStart(2,'0')).join('')+'.'+last;
+  }
+  return Response.json(body,{headers:{'cache-control':'private, no-store'}});
+}
+
 export async function artifactRequest(request, env, digest) {
   const url = new URL(request.url);
   const route = url.pathname;
+  if (request.method === 'GET') {
+    const model = route.match(/^\/api\/2\.0\/mlflow\/logged-models\/([A-Za-z0-9_-]{1,128})\/artifacts\/directories$/);
+    if (model || route === '/api/2.0/mlflow/artifacts/list') {
+      return trackingList(env,digest,url.searchParams,model?.[1]);
+    }
+  }
   if (request.method === 'GET' && route === '/api/3.0/mlflow/server-info') {
     const identity = await env.DB.prepare('SELECT id FROM credentials WHERE digest = ? AND revoked = 0 AND expires_at > ?')
       .bind(digest, Math.floor(Date.now() / 1000)).first();

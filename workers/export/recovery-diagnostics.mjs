@@ -13,8 +13,10 @@ export function recoveryDiagnostics(db) {
     },
     async set(jobId, expectedVersion, desired) {
       if (!jobId || !Number.isSafeInteger(expectedVersion) || expectedVersion < 0 || !['running','paused'].includes(desired)) throw Error('invalid control');
-      const result = await db.prepare('UPDATE fixture_export_controls SET desired=?,version=version+1 WHERE job_id=? AND version=?').bind(desired,jobId,expectedVersion).run();
-      return result.meta.changes === 1;
+      // D1 change counts can include the trigger that invalidates the lease.
+      // Only the control row itself establishes that this version won.
+      const result = await db.prepare('UPDATE fixture_export_controls SET desired=?,version=version+1 WHERE job_id=? AND version=? RETURNING version').bind(desired,jobId,expectedVersion).first();
+      return result?.version === expectedVersion+1;
     },
   };
 }

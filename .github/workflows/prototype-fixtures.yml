@@ -13,6 +13,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
+      TENJIN_LOCAL_POSITIVE_REPLAY: '0'
       TENJIN_R2_LIVE: '0'
       TENJIN_D1_MODE: local
       MLFLOW_ENABLE_TELEMETRY: 'false'
@@ -47,18 +48,30 @@ jobs:
           node tests/t02-d1/caller-lifecycle.mjs
           node tests/t02/workerd.mjs
           node tests/t02/lineage.mjs
+          node tests/t02/run-lifecycle.mjs
+          node tests/t02/registry-routes.mjs
+          node tests/t02/registry-scope-regression.mjs
           node tests/t02-d1/scoped-search.mjs
           node tests/t02-d1/prototype-migrations.mjs
+          node tests/t02-d1/experiments.mjs
           node tests/t03/scoped-runs.mjs
           node tests/t04/sdk-abort.mjs
           node tests/t05/durable-state.mjs
+          node tests/t05/local-webhook-admin.mjs
           node tests/t05/transport-projection.mjs
           node tests/t05/send-permit.mjs
+          node --test test/hook-transport-permit.test.mjs
           node tests/t06/r2-restart.mjs
           node tests/t06/workflow-runtime.mjs
           node tests/t06/scheduled-workflow-runtime.mjs
           node tests/t06/scheduled-cleanup.mjs
           node tests/t06/workflow-restart.mjs --takeover
+          node tests/t06/workflow-restart.mjs --scheduled-recovery
+          node tests/t06/workflow-restart.mjs --scheduled-repeat
+          node tests/t06/workflow-restart.mjs --scheduled-paused
+          node tests/t06/workflow-restart.mjs --pause-before-claim
+          node tests/t06/workflow-restart.mjs --pause-after-claim
+          node tests/t06/workflow-restart.mjs --pause-before-ready
           node tests/t06/private-access-runtime.mjs
           "$PYTHON" -B -m unittest discover -s tests/t02-d1 -p 'test_*.py' -v
       - name: Run prototype fixtures

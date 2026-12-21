@@ -55,9 +55,58 @@ No upstream webhook is registered. No transfer or sender is bound.
 The lost-create fixture also checks a direct ID lookup after read permission is
 revoked. The revoked and unknown IDs return the same 403 response without the
 experiment ID or name. Name lookup returns the same 404 body for revoked and
-unknown names. The matrix and forwarding comparison currently classify 28
-guarded routes and 38 unsupported routes. They do not establish authorized
+unknown names. The matrix and forwarding comparison currently classify 59
+guarded routes and 7 unsupported routes. They do not establish authorized
 behavior for the unsupported routes.
+
+## Local Registry mutations and version search
+
+With the pinned Python interpreter and Miniflare module selected as in
+Prototype CI, run `TENJIN_R2_LIVE=0 node tests/t02/registry-routes.mjs`.
+The fixture applies migration 0017 to a disposable local database and uses
+the MLflow 3.18.0 client over loopback. It covers registered model and
+version updates, tag set and removal, model rename, alias removal, deletes
+and version search. It verifies pinned file membership, denial after grant
+withdrawal and atomic rollback on a failed event projection. There is no
+sender. The database and ephemeral credential disappear with the runtime.
+
+Descriptions are supported on update. Prompt metadata and deployment jobs
+are excluded. Renames need read and write grants on both names and cannot
+reuse a destination with historical version IDs. Version search accepts
+exact name or run ID equality, default ordering or `version_number ASC`
+or `DESC`, with at most 100 rows per signed page. Unsupported queries fail
+closed. The fixture does not establish upstream error parity or hosted D1
+qualification.
+
+The local metric-history read uses authorization-bound cursors and returns at
+most 1000 samples per page, including requests without `max_results`. The stock
+SDK follows the continuation token, but the unbounded raw upstream response is
+not yet matched. The cursor signing key must be configured. Missing and denied
+runs receive the same 403 response. This local fixture has not qualified hosted
+behavior or full metric API parity.
+
+## Local experiment lifecycle
+
+Run `node tests/t02-d1/experiments.mjs` using the pinned interpreter and
+Miniflare module above. The fixture applies the ordered prototype migrations
+including 0016 to a fresh local D1. It exercises both experiment search methods,
+rename, soft deletion, restoration and tag deletion. A stock SDK and a second
+read-only identity check the same Gateway and Core. The test verifies that
+deletion removes the experiment search projection, prevents new runs and tag
+writes, and preserves existing tags on restore. Renaming frees the old name.
+The migration sets unknown historical timestamps to zero and requires existing
+experiment names to be unique.
+
+Search accepts active, deleted and combined views, exact name or simple tag
+equality, and a single sort on name, creation time or last update time. The
+default is newest first with experiment ID as a stable tie breaker. Each page
+returns up to 50 rows. A private search key signs the cursor for this caller
+and query. Each read checks current grants. Unsupported filters and orders
+return an error. Pages do not provide snapshot isolation across mutations.
+
+This fixture leaves existing run visibility and restoration to the separate
+run lifecycle migration. Full upstream query parity, independent review and
+hosted qualification remain open. The local binding is disposed on exit.
 
 ## Gateway forwarding and SDK retries
 

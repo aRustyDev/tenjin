@@ -37,7 +37,7 @@ export function devtoolsSession(ws, timeout=10000) {
   return {command,events};
 }
 
-export async function browserDownload(base, expected) {
+export async function browserDownload(base, path, expected, setRead) {
   const profile=await mkdtemp(join(tmpdir(),'tenjin-joined-browser-'));
   let chrome,ws;
   const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -48,11 +48,47 @@ export async function browserDownload(base, expected) {
   const {targetId}=await command('Target.createTarget',{url:'about:blank'});
   const {sessionId}=await command('Target.attachToTarget',{targetId,flatten:true});
   await command('Page.enable',{},sessionId);
-  await command('Page.navigate',{url:base + '/runs'},sessionId);
-  for(let i=0;i<100 && !events.some(x=>x.method==='Page.loadEventFired' && x.sessionId===sessionId);i++) await sleep(100);
-  assert.ok(events.some(x=>x.method==='Page.loadEventFired' && x.sessionId===sessionId),'page load timed out');
-  const evaluation=await command('Runtime.evaluate',{expression:`document.querySelector('input[name="path"]').value='model/report.html';document.querySelector('form').requestSubmit();`},sessionId);
-  assert.ok(!evaluation.exceptionDetails,'form submission failed');
+  const evaluate=async expression=>{
+    const evaluation=await command('Runtime.evaluate',{expression,returnByValue:true},sessionId);
+    assert.ok(!evaluation.exceptionDetails,'browser evaluation failed');
+    return evaluation.result.value;
+  };
+  const waitForLoad=async start=>{
+    for(let i=0;i<100;i++) {
+      if(events.slice(start).some(x=>x.method==='Page.loadEventFired' && x.sessionId===sessionId)) return;
+      await sleep(100);
+    }
+    throw Error('page load timed out');
+  };
+  const inspectRuns=async visible=>{
+    const start=events.length;
+    await command('Page.navigate',{url:base + '/runs'},sessionId);
+    await waitForLoad(start);
+    const state=await evaluate(`({
+      hydrated:document.documentElement.dataset.hydrated,
+      count:document.querySelector('#run-count').textContent,
+      suggestions:Array.from(document.querySelectorAll('#run-suggestions li'),el=>el.textContent),
+      runs:Array.from(document.querySelectorAll('input[name="run"]'),el=>el.value),
+      hidden:document.documentElement.outerHTML.includes('hidden-neighbor')
+    })`);
+    assert.deepEqual(state,{hydrated:'true',count:visible?'1':'0',
+      suggestions:visible?['report run']:[],runs:visible?['run1']:[],hidden:false});
+  };
+  const submit=()=>evaluate(`document.querySelector('input[name="path"]').value=${JSON.stringify(path)};
+    document.querySelector('form').requestSubmit();`);
+  // A stale rendered form cannot authorize a fresh URL after grant withdrawal.
+  await inspectRuns(true);
+  await setRead(false);
+  try {
+    const start=events.length;
+    await submit();
+    await waitForLoad(start);
+    assert.equal(await evaluate('document.body.textContent.trim()'),'Download unavailable');
+    assert.equal(events.some(x=>x.method==='Browser.downloadWillBegin'),false);
+    await inspectRuns(false);
+  } finally { await setRead(true); }
+  await inspectRuns(true);
+  await submit();
   for(let i=0;i<100 && !events.some(x=>x.method==='Browser.downloadProgress' && x.params.state==='completed');i++) await sleep(100);
   const completed=events.find(x=>x.method==='Browser.downloadProgress' && x.params.state==='completed');assert.ok(completed,'download timed out');
   assert.ok(events.some(x=>x.method==='Browser.downloadWillBegin' && x.params.guid===completed.params.guid),'browser download event missing');
