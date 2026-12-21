@@ -272,6 +272,56 @@ try {
     missing:await rejectVersion('m-fixture',404,'RESOURCE_DOES_NOT_EXIST'),
     mismatched:await rejectVersion('m-other',400,'INVALID_PARAMETER_VALUE'),
   };
+  // Exercise the same allocated model through both read paths. Only the
+  // synthetic file receipt is seeded. No object storage or sender is bound.
+  async function scoped(route, status, body) {
+    const response = await api.fetch(new Request('http://localhost/api/2.0/mlflow/'+route, {
+      method:body ? 'POST' : 'GET',
+      headers:{authorization:'Bearer '+token,'content-type':'application/json'},
+      body:JSON.stringify(body),
+    }));
+    assert.equal(response.status,status,route.split('/')[0]);
+    return response.json();
+  }
+  const logged = await scoped('logged-models',200,{name:'candidate',experiment_id,source_run_id:run_id});
+  const id = logged.model.info.model_id;
+  const source = 'models:/'+id;
+  await db.prepare(`INSERT INTO artifact_uploads
+    (upload_id,experiment_id,run_id,path,object_key,num_parts,state,size)
+    VALUES ('receipt',?,?,?,'fixture-object',1,'available',1)`)
+    .bind(experiment_id,run_id,'models/'+id+'/artifacts/MLmodel').run();
+  await db.prepare("INSERT INTO model_permissions VALUES ('fixture','model','read')").run();
+  const version = {name:'model',run_id,source,model_id:id};
+  await scoped('model-versions/create',200,version);
+  const route = 'model-versions/get?name=model&version=1';
+  const direct = (await scoped(route,200)).model_version;
+  assert.equal(direct.source,source);
+  assert.equal(direct.run_id,run_id);
+  assert.equal(Object.hasOwn(direct,'model_id'),snapshot.relationships['registry-version'].raw_model_id_present);
+  const modelRoute = 'logged-models/'+id;
+  const info = (await scoped(modelRoute,200)).model.info;
+  assert.equal(info.model_id,id);
+  assert.deepEqual(JSON.parse(info.tags.find(tag=>tag.key==='mlflow.modelVersions').value),
+    [{name:'model',version:'1'}]);
+
+  // Model and source privileges are independent, including on a known ID.
+  await db.prepare("DELETE FROM model_permissions WHERE credential_id='fixture' AND name='model' AND action='read'").run();
+  assert.deepEqual((await scoped(modelRoute,200)).model.info.tags,[]);
+  assert.deepEqual(await scoped(route,403),await scoped('model-versions/get?name=unknown&version=1',403));
+  await db.prepare("INSERT INTO model_permissions VALUES ('fixture','model','read')").run();
+  await db.prepare("DELETE FROM permissions WHERE credential_id='fixture' AND experiment_id=? AND action='read'").bind(experiment_id).run();
+  assert.deepEqual(await scoped(modelRoute,404),await scoped('logged-models/m-absent',404));
+  assert.deepEqual(await scoped(route,404),await scoped('model-versions/get?name=model&version=2',404));
+  await scoped('model-versions/create',404,version);
+  const counts = await db.prepare(`SELECT (SELECT count(*) FROM model_versions) AS versions,
+    (SELECT count(*) FROM model_version_files) AS pins,
+    (SELECT count(*) FROM registry_audit WHERE action='model_version.created') AS audit,
+    (SELECT count(*) FROM registry_events WHERE event_type='model_version.created') AS events,
+    (SELECT count(*) FROM webhook_deliveries) AS deliveries`).first();
+  assert.deepEqual(counts,{versions:1,pins:1,audit:1,events:1,deliveries:0});
+  evidence.find(row=>row.path===createPath).lineageScope = {
+    directModelIdPresent:Object.hasOwn(direct,'model_id'),modelReadRevoked:403,sourceReadRevoked:404,...counts,
+  };
   assert.ok(JSON.parse(read('docs/fixtures/t01/lineage.json')).registry_version.model_link_passed);
   console.log(JSON.stringify(evidence,null,2));
 } finally {
