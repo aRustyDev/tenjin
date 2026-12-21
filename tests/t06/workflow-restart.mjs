@@ -13,7 +13,8 @@ if (!process.env.MINIFLARE_MODULE || process.env.TENJIN_R2_LIVE!=='0') throw Err
 const {Miniflare}=await import(pathToFileURL(process.env.MINIFLARE_MODULE).href);
 const takeover=process.argv[2]==='--takeover';
 const paused=process.argv[2]==='--scheduled-paused';
-const scheduled=paused || process.argv[2]==='--scheduled-recovery';
+const repeat=process.argv[2]==='--scheduled-repeat';
+const scheduled=repeat || paused || process.argv[2]==='--scheduled-recovery';
 const retryBoundary=scheduled || ['--retry-boundary','--resume-control'].includes(process.argv[2]);
 const resumeControl=process.argv[2]==='--resume-control';
 assert.equal(process.argv.length,(takeover || retryBoundary) ? 3 : 2);
@@ -22,7 +23,7 @@ const modules=Object.fromEntries(await Promise.all(files.map(async file=>[file,{
 const directory=await mkdtemp(join(tmpdir(),'tenjin-workflow-restart-'));
 const token='fixture-workflow-owner-token-123456';
 const config={host:'127.0.0.1',resourcePersistencePath:directory,workers:[
-  {config:{name:'t06-workflow',compatibilityDate:'2026-12-06',manifest:{mainModule:'tests/t06/workflow-worker.mjs',modules},exports:{ExportFixture:{type:'workflow',name:'t06-export-workflow'}},env:{DB:{type:'d1',id:'t06-wf-db'},EXPORTS:{type:'r2',name:'t06-wf-r2'},CORE:{type:'worker',worker:'core'},FIXTURE_BEARER:{type:'text',value:`Bearer ${token}`},RECOVER_EXPIRED:{type:'text',value:scheduled?'yes':'no'},RETRY_DELAY:{type:'text',value:retryBoundary?'10 seconds':'1 second'}}}},
+  {config:{name:'t06-workflow',compatibilityDate:'2026-12-06',manifest:{mainModule:'tests/t06/workflow-worker.mjs',modules},exports:{ExportFixture:{type:'workflow',name:'t06-export-workflow'}},env:{DB:{type:'d1',id:'t06-wf-db'},EXPORTS:{type:'r2',name:'t06-wf-r2'},CORE:{type:'worker',worker:'core'},FIXTURE_BEARER:{type:'text',value:`Bearer ${token}`},FAIL_REPLACEMENT:{type:'text',value:repeat?'yes':'no'},RECOVER_EXPIRED:{type:'text',value:scheduled?'yes':'no'},RETRY_DELAY:{type:'text',value:retryBoundary?'10 seconds':'1 second'}}}},
   {config:{name:'core',compatibilityDate:'2026-12-06',manifest:{mainModule:'tests/t06/access-core-worker.mjs',modules},env:{DB:{type:'d1',id:'t06-wf-db'}}}},
 ]};
 let mf;
@@ -107,7 +108,27 @@ try {
       await assert.rejects(streamExport(job.id,`Bearer ${token}`,{state,reader,objects}),/export unavailable/);
       console.log('PASS already paused Workflow held across expiry and duplicate scheduled ticks');
     } else {
-      const replacement=job.id+'-recovery-'+original.fence;
+      let previous=original;
+      if (repeat) {
+        // Crash the first repair after its claim, before consuming the intent.
+        const failedId=job.id+'-recovery-'+original.fence;
+        const failedStatus=async()=>(await (await worker.fetch(new Request('http://local.test/?id='+failedId))).json()).status;
+        for(let i=0;i<50 && await failedStatus()!=='errored';i++) await new Promise(resolve=>setTimeout(resolve,50));
+        assert.equal(await failedStatus(),'errored');
+        previous=await state.get(job.id);
+        assert.equal(previous.fence,original.fence+1);
+        assert.equal(previous.claimOwner,failedId);
+        assert.ok(previous.claimExpires>clock());
+        await tick();
+        assert.deepEqual(await state.get(job.id),previous);
+        assert.deepEqual(await state.getChunk(job.id,0),first);
+        assert.equal(await state.getIntent(job.id,1),intent);
+        assert.equal(await state.getChunk(job.id,1),null);
+        await assert.rejects(streamExport(job.id,`Bearer ${token}`,{state,reader,objects}),/export unavailable/);
+        await new Promise(resolve=>setTimeout(resolve,previous.claimExpires*1000-Date.now()+100));
+        await Promise.all([tick(),tick()]);
+      }
+      const replacement=job.id+'-recovery-'+previous.fence;
       const recoveryUrl='http://local.test/?id='+replacement;
       let status;
       for (let i=0;i<150;i++) {
@@ -118,7 +139,8 @@ try {
       assert.equal(status,'complete');
       const ready=await state.get(job.id);
       assert.equal(ready.status,'ready');
-      assert.equal(ready.fence,original.fence+1);
+      assert.equal(ready.fence,previous.fence+1);
+      if (repeat) await assert.rejects(state.assertClaim(job.id,previous.claimOwner,previous.fence,clock()),/claim lost/);
       assert.equal(ready.manifest.key,`${job.id}/attempts/${ready.fence}/manifest`);
       await assert.rejects(state.assertClaim(job.id,original.claimOwner,original.fence,clock()),/claim lost/);
       assert.deepEqual(await state.getChunk(job.id,0),first);
@@ -131,6 +153,7 @@ try {
       assert.deepEqual(await state.get(job.id),ready);
       assert.deepEqual(await new Response(await streamExport(job.id,`Bearer ${token}`,{state,reader,objects})).json(),
         Array.from({length:101},(_,i)=>({id:`allowed-${i+1}`})));
+      if (repeat) console.log('PASS failed replacement fenced and original checkpoint retained');
       console.log('PASS local scheduled recovery after lease expiry, duplicate ticks, original intent and 101 rows');
     }
   } else if (takeover) {
