@@ -60,14 +60,14 @@ const storage = { type:'fetcher', handler: async request => {
   return response;
 } };
 mf=new Miniflare({workers:[
-  {config:{name:'gateway',compatibilityDate:date,manifest:{mainModule:'workers/gateway/index.mjs',modules:{'workers/gateway/index.mjs':file('workers/gateway/index.mjs')}},env:{CORE:{type:'worker',worker:'core'}}}},
+  {config:{name:'gateway',compatibilityDate:date,manifest:{mainModule:'workers/gateway/index.mjs',modules:{'workers/observability.mjs':file('workers/observability.mjs'),'workers/gateway/index.mjs':file('workers/gateway/index.mjs')}},env:{CORE:{type:'worker',worker:'core'}}}},
   {config:{name:'core',compatibilityDate:date,manifest:{mainModule:'workers/core/index.mjs',modules:{
-    'workers/core/index.mjs':file('workers/core/index.mjs'),'workers/core/tracking.mjs':file('workers/core/tracking.mjs'),
+    'workers/observability.mjs':file('workers/observability.mjs'),'workers/core/index.mjs':file('workers/core/index.mjs'),'workers/core/tracking.mjs':file('workers/core/tracking.mjs'),
     'workers/core/registry.mjs':file('workers/core/registry.mjs'),
     'workers/core/artifacts.mjs':file('workers/core/artifacts.mjs'),'workers/artifacts/grant.mjs':file('workers/artifacts/grant.mjs')}},
     env:{DB:{type:'d1',id:'combined-db'},TRANSFER:{type:'worker',worker:'transfer'},GRANT_SIGNING_KEY:{type:'text',value:privateKey},GRANT_KEY_ID:{type:'text',value:'test-key'}}}},
   {config:{name:'transfer',compatibilityDate:date,manifest:{mainModule:'workers/artifacts/transfer.mjs',modules:{
-    'workers/artifacts/transfer.mjs':file('workers/artifacts/transfer.mjs'),'workers/artifacts/grant.mjs':file('workers/artifacts/grant.mjs')}},
+    'workers/observability.mjs':file('workers/observability.mjs'),'workers/artifacts/transfer.mjs':file('workers/artifacts/transfer.mjs'),'workers/artifacts/grant.mjs':file('workers/artifacts/grant.mjs')}},
     env:{GRANT_VERIFY_KEY:{type:'text',value:publicKey},GRANT_KEY_ID:{type:'text',value:'test-key'},STORAGE:storage}}},
   {config:{name:'r2-adapter',compatibilityDate:date,compatibilityFlags:['nodejs_compat'],manifest:{mainModule:'adapter.js',modules:{'adapter.js':{type:'esm',contents:readFileSync(bundle,'utf8')}}}, env:{R2_ENDPOINT:{type:'text',value:endpoint},R2_BUCKET:{type:'text',value:bucket},R2_ACCESS_KEY_ID:{type:'text',value:live ? process.env.R2_ACCESS_KEY_ID : 'test-access'},R2_SECRET_ACCESS_KEY:{type:'text',value:live ? process.env.R2_SECRET_ACCESS_KEY : 'test-secret'}, ...(withP06 ? { R2_URL_TTL_SECONDS:{type:'text',value:'10'} } : {})}}},
 ]});

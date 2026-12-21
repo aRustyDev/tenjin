@@ -7,9 +7,9 @@ const { Miniflare } = await import(moduleName);
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const file = path => ({type:'esm',contents:readFileSync(root+'/'+path,'utf8')});
 const mf = new Miniflare({workers:[
-  {config:{name:'gateway',compatibilityDate:'2026-12-06',manifest:{mainModule:'workers/gateway/index.mjs',modules:{'workers/gateway/index.mjs':file('workers/gateway/index.mjs')}},env:{CORE:{type:'worker',worker:'fault'}}}},
+  {config:{name:'gateway',compatibilityDate:'2026-12-06',manifest:{mainModule:'workers/gateway/index.mjs',modules:{'workers/observability.mjs':file('workers/observability.mjs'),'workers/gateway/index.mjs':file('workers/gateway/index.mjs')}},env:{CORE:{type:'worker',worker:'fault'}}}},
   {config:{name:'fault',compatibilityDate:'2026-12-06',manifest:{mainModule:'fault.mjs',modules:{'fault.mjs':{type:'esm',contents:`export default {async fetch(request,env) { const copy=request.clone(); const data=request.method==='POST' ? await copy.json().catch(()=>({})) : {}; if (data.name==='lost-response' || data.source==='runs:/run/lost') await env.DB.prepare('UPDATE fault_counter SET count=count+1').run(); const result=await env.CORE.fetch(request); if (data.name==='lost-response' || data.source==='runs:/run/lost') throw Error('response lost after commit'); return result; }}`}}},env:{CORE:{type:'worker',worker:'core'},DB:{type:'d1',id:'t02'}}}},
-  {config:{name:'core',compatibilityDate:'2026-12-06',manifest:{mainModule:'workers/core/index.mjs',modules:Object.fromEntries(['workers/core/index.mjs','workers/core/tracking.mjs','workers/core/registry.mjs','workers/core/artifacts.mjs','workers/artifacts/grant.mjs'].map(p=>[p,file(p)]))},env:{DB:{type:'d1',id:'t02'}}}},
+  {config:{name:'core',compatibilityDate:'2026-12-06',manifest:{mainModule:'workers/core/index.mjs',modules:Object.fromEntries(['workers/core/index.mjs','workers/observability.mjs','workers/core/tracking.mjs','workers/core/registry.mjs','workers/core/artifacts.mjs','workers/artifacts/grant.mjs'].map(p=>[p,file(p)]))},env:{DB:{type:'d1',id:'t02'}}}},
 ]});
 try {
   const db=await mf.getD1Database('DB','core');

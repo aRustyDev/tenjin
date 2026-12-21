@@ -126,4 +126,34 @@ class Simulation(unittest.TestCase):
         self.assertEqual(self.journal.read()['state'], 'pending')
         with self.assertRaises(p.LifecycleError): p.reconcile(p.Provider(p.SimulatedHTTP(), 'verifier-1', 'verifier'), self.journal)
 
+    def test_ambiguous_delete_with_incomplete_verifier_inventory_stays_pending(self):
+        self.http.resources[TARGET['id']] = dict(TARGET)
+        self.http.resources['a'] = dict(TARGET, id='a', name='other')
+        self.http.resources['z'] = dict(TARGET, id='z', name='another')
+        self.http.fault = 'lost_mutation'
+        with self.assertRaisesRegex(p.LifecycleError, 'ambiguous mutation'):
+            p.mutate(self.op, self.verify, self.journal, TARGET, 'delete')
+        self.http.fail_page = 2
+        before = len(self.http.calls)
+        with self.assertRaises(p.LifecycleError):
+            p.reconcile(self.verify, self.journal)
+        self.assertEqual(self.journal.read()['state'], 'pending')
+        self.assertTrue(all(call[0] == 'GET' for call in self.http.calls[before:]))
+        self.http.fail_page = None
+        self.assertEqual(p.reconcile(self.verify, self.journal)['state'], 'confirmed')
+
+    def test_malformed_inventory_page_never_reserves_or_mutates(self):
+        original = p.SimulatedHTTP.request
+        for bad in ({'items': [], 'next': 1}, {'items': [], 'next': True},
+                    {'items': 'invalid', 'next': None}, {'items': [], 'next': 3}):
+            def malformed(transport, method, path, body, identity):
+                if path == '/inventory/1':
+                    return {'status': 200, 'result': bad}
+                return original(transport, method, path, body, identity)
+            with self.subTest(result=bad), patch.object(p.SimulatedHTTP, 'request', malformed):
+                with self.assertRaises(p.LifecycleError):
+                    p.mutate(self.op, self.verify, self.journal, TARGET, 'create')
+                self.assertFalse(self.journal.path.exists())
+                self.assertEqual(self.http.resources, {})
+
 if __name__ == '__main__': unittest.main()

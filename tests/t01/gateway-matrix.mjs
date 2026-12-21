@@ -8,6 +8,9 @@ import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import gateway from '../../workers/gateway/index.mjs';
 
+// Keep bounded invocation telemetry separate from the machine-readable JSON output.
+console.info = (...args) => console.error(...args);
+
 const read = path => readFileSync(new URL('../../' + path, import.meta.url), 'utf8');
 const rows = JSON.parse(execFileSync(process.env.PYTHON || 'python3',
   ['-B', 'scripts/t01/matrix.py'], {encoding:'utf8'}));
@@ -41,9 +44,9 @@ function worker(name, paths, env) {
     manifest:{mainModule:paths[0], modules:Object.fromEntries(paths.map(path =>
       [path,{type:'esm',contents:read(path)}]))}, env}};
 }
-const mf = new Miniflare({host:'127.0.0.1', workers:[
-  worker('gateway',['workers/gateway/index.mjs'],{CORE:{type:'worker',worker:'core'}}),
-  worker('core',['workers/core/index.mjs','workers/core/tracking.mjs','workers/core/registry.mjs',
+const mf = new Miniflare({host:'127.0.0.1', handleStructuredLogs: ({message}) => console.error(message), workers:[
+  worker('gateway',['workers/gateway/index.mjs','workers/observability.mjs'],{CORE:{type:'worker',worker:'core'}}),
+  worker('core',['workers/core/index.mjs','workers/observability.mjs','workers/core/tracking.mjs','workers/core/registry.mjs',
     'workers/core/artifacts.mjs','workers/artifacts/grant.mjs'],{DB:{type:'d1',id:'t01'}}),
 ]});
 try {

@@ -13,8 +13,8 @@ assert.ok(tracking.contents.includes(marker));
 tracking.contents=tracking.contents.replace(marker, `if (request.headers.get('x-test-revoke') === '1') await db.prepare("UPDATE credentials SET revoked=1 WHERE id='fixture'").run();
       ` + marker);
 const mf=new Miniflare({workers:[
- {config:{name:'gateway',compatibilityDate:'2026-12-06',manifest:{mainModule:'workers/gateway/index.mjs',modules:{'workers/gateway/index.mjs':file('workers/gateway/index.mjs')}},env:{CORE:{type:'worker',worker:'core'}}}},
- {config:{name:'core',compatibilityDate:'2026-12-06',manifest:{mainModule:'workers/core/index.mjs',modules:Object.fromEntries(['workers/core/index.mjs','workers/core/tracking.mjs','workers/core/registry.mjs','workers/core/artifacts.mjs','workers/artifacts/grant.mjs'].map(p=>[p,p==='workers/core/tracking.mjs' ? tracking : file(p)]))},env:{DB:{type:'d1',id:'lineage'}}}},
+ {config:{name:'gateway',compatibilityDate:'2026-12-06',manifest:{mainModule:'workers/gateway/index.mjs',modules:{'workers/observability.mjs':file('workers/observability.mjs'),'workers/gateway/index.mjs':file('workers/gateway/index.mjs')}},env:{CORE:{type:'worker',worker:'core'}}}},
+ {config:{name:'core',compatibilityDate:'2026-12-06',manifest:{mainModule:'workers/core/index.mjs',modules:Object.fromEntries(['workers/core/index.mjs','workers/observability.mjs','workers/core/tracking.mjs','workers/core/registry.mjs','workers/core/artifacts.mjs','workers/artifacts/grant.mjs'].map(p=>[p,p==='workers/core/tracking.mjs' ? tracking : file(p)]))},env:{DB:{type:'d1',id:'lineage'}}}},
 ]});
 try {
  const db=await mf.getD1Database('DB','core');
