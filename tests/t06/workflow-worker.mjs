@@ -18,7 +18,10 @@ export class ExportFixture extends WorkflowEntrypoint {
       const existing=await ledger.get(id);
       if (existing?.status==='ready') return {jobId:id,status:'ready'};
       const owner=event.instanceId;
-      const acquired=existing?.claimOwner===owner && existing.claimExpires>clock() ? existing : await ledger.claim(id,owner,clock(),300);
+      // Only the scheduled-recovery fixture uses a short first lease. The
+      // original restart and takeover controls retain their 300 second lease.
+      const ttl=this.env.RECOVER_EXPIRED==='yes' && existing?.status==='pending' ? 7 : 300;
+      const acquired=existing?.claimOwner===owner && existing.claimExpires>clock() ? existing : await ledger.claim(id,owner,clock(),ttl);
       if (!acquired) throw Error('claim unavailable');
       const reader=privateExportReader(this.env.CORE,this.env.FIXTURE_BEARER);
       const injectFinal=async phase=>{
@@ -45,6 +48,19 @@ export default {
   async scheduled(event, env, ctx) {
     if (event.cron !== '* * * * *' || !Number.isSafeInteger(event.scheduledTime)) throw Error('unexpected scheduled event');
     await scheduledRecovery({state:exportState(env.DB),principal:'owner',now:Math.floor(event.scheduledTime/1000),limit:10,start:async id=>{
+      if (env.RECOVER_EXPIRED==='yes') {
+        // A stalled instance may still report running. Only a new Workflow
+        // for the exact expired fence can attempt a replacement. The ledger
+        // claim remains authoritative if the original wakes up concurrently.
+        const job=await exportState(env.DB).get(id);
+        if (job?.status!=='running' || job.claimOwner!==id ||
+            !Number.isSafeInteger(job.claimExpires) || job.claimExpires>Math.floor(Date.now()/1000)) return;
+        const original=await ctx.exports.ExportFixture.get(id);
+        if ((await original.status()).status!=='running') return;
+        const replacement=id+'-recovery-'+job.fence;
+        await ctx.exports.ExportFixture.create({id:replacement,params:{jobId:id}});
+        return;
+      }
       try { await ctx.exports.ExportFixture.create({id,params:{jobId:id}}); }
       catch {
         const instance=await ctx.exports.ExportFixture.get(id);
@@ -61,7 +77,10 @@ export default {
       catch { const existing=await ctx.exports.ExportFixture.get(id); await existing.status(); }
     }
     const instance=await ctx.exports.ExportFixture.get(id);
-    if (request.method==='PATCH') { await instance.pause(); await instance.resume(); }
+    if (request.method==='PATCH') {
+      await instance.pause();
+      if (_env.RECOVER_EXPIRED!=='yes') await instance.resume();
+    }
     return Response.json(await instance.status());
   },
 };
