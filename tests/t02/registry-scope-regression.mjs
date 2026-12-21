@@ -78,6 +78,24 @@ try {
  await unchanged(()=>drop('owner','start',503));
  await unchanged(()=>call('owner','DELETE','model-versions/delete',{name:'start',version:'1'},503));
  await exec('DROP TRIGGER inject');
+ // Fail after the alias deletion, audit, event and immutable snapshot have
+ // been attempted. Recheck source access when the caller retries.
+ const removeAlias=(actor,code)=>call(actor,'DELETE','registered-models/alias',{name:'start',alias:'approved'},code);
+ const events=()=>scalar("SELECT count(*) n FROM hook_event_snapshots WHERE event_type='model_version_alias.deleted'");
+ const initialEvents=await events();
+ await exec(`CREATE TRIGGER reject_snapshot AFTER INSERT ON hook_event_snapshots
+   WHEN NEW.event_type='model_version_alias.deleted' BEGIN SELECT RAISE(ABORT,'synthetic snapshot fault'); END`);
+ try { await unchanged(()=>removeAlias('partial',503)); }
+ finally { await exec('DROP TRIGGER reject_snapshot'); }
+ await exec("DELETE FROM permissions WHERE credential_id='partial' AND experiment_id='hidden'");
+ await unchanged(()=>removeAlias('partial',404));
+ await exec("INSERT INTO permissions VALUES ('partial','hidden','read')");
+ await removeAlias('partial',200);
+ assert.equal(await events(),initialEvents+1);
+ assert.equal(await scalar("SELECT count(*) n FROM model_aliases WHERE alias='approved'"),0);
+ assert.equal(await scalar("SELECT count(*) n FROM webhook_deliveries"),0);
+ await alias('owner','1',200);
+ console.log('PASS alias snapshot fault rolled back, withdrawal denied retry, restored grant committed one event and no delivery');
  await rename('owner',200);
  assert.equal(await scalar("SELECT count(*) n FROM registry_search WHERE name='finish' AND aliases='approved'"),1);
  assert.equal(await scalar("SELECT count(*) n FROM model_version_files WHERE name='finish'"),2);
