@@ -19,7 +19,8 @@ const failedRepairs=process.argv[2]==='--scheduled-repeat' ? 3 : 0;
 const pauseAt=['before-claim','after-claim','before-ready'].find(phase=>process.argv[2]==='--pause-'+phase);
 const scheduled=!!pauseAt || failedRepairs>0 || paused || process.argv[2]==='--scheduled-recovery';
 const uninterrupted=process.argv[2]==='--uninterrupted';
-const retryBoundary=scheduled || uninterrupted || ['--retry-boundary','--resume-control'].includes(process.argv[2]);
+const quietRestart=process.argv[2]==='--quiet-restart';
+const retryBoundary=scheduled || uninterrupted || quietRestart || ['--retry-boundary','--resume-control'].includes(process.argv[2]);
 const resumeControl=process.argv[2]==='--resume-control';
 assert.equal(process.argv.length,(takeover || retryBoundary) ? 3 : 2);
 const files=['tests/t06/workflow-worker.mjs','tests/t06/workflow-claims.mjs','workers/core/export-claims.mjs','workers/core/export-authority.mjs','workers/export/recovery-orchestrator.mjs','workers/export/recovery-diagnostics.mjs','workers/core/export-state.mjs','workers/export/scheduled-recovery.mjs','workers/export/local-workflow.mjs','workers/export/r2-objects.mjs','workers/export/private-access.mjs','tests/t06/access-core-worker.mjs','workers/core/export-access.mjs'];
@@ -311,6 +312,15 @@ try {
     await assert.rejects(streamExport(job.id,bearer,{state,reader,objects}),/denied/);
     console.log('PASS explicit takeover after simulated lease expiry, stale owner fenced, 101 rows and revocation checked');
   } else {
+    // Isolate status polling from runtime recovery. Leave the restarted
+    // Workflow alone past the ten-second retry deadline. Inspect only its
+    // read-only retry journal before the first status request.
+    if (quietRestart) {
+      await new Promise(resolve=>setTimeout(resolve,12000));
+      const beforeStatus=retrySnapshot();
+      assert.ok(beforeStatus?.due,'retry deadline not reached before first status request');
+      console.log(JSON.stringify({beforeStatus}));
+    }
     let status;
     for(let i=0;i<150;i++) {
       status=await (await worker.fetch(new Request(url))).json();
