@@ -151,8 +151,18 @@ async function sdkRunSearch(payload, db, digest, cursorKey, now) {
   const page=rows.slice(0,pageLimit), runs=[];
   for (const row of page) {
     const run=await runResponse(db,row,digest,Math.floor(Date.now()/1000));
-    if (!await db.prepare(`SELECT 1 WHERE ${runScope}`).bind(row.run_id,digest,Math.floor(Date.now()/1000),'read').first()) return denied();
     runs.push(run);
+  }
+  // Recheck the whole page together after hydrating all selected rows.
+  if (page.length) {
+    const unauthorized=await db.prepare(`SELECT 1 FROM json_each(?) selected
+      WHERE NOT EXISTS (SELECT 1 FROM runs r
+        JOIN permissions p ON p.experiment_id=r.experiment_id
+        JOIN credentials c ON c.id=p.credential_id
+        WHERE r.run_id=selected.value AND c.digest=? AND c.revoked=0
+          AND c.expires_at>? AND p.action='read') LIMIT 1`)
+      .bind(JSON.stringify(page.map(row=>row.run_id)),digest,Math.floor(Date.now()/1000)).first();
+    if (unauthorized) return denied();
   }
   const result={runs};
   if(rows.length>pageLimit){const last=page.at(-1),encoded=btoa(JSON.stringify({query,time:last.start_time,id:last.run_id}));

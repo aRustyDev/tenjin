@@ -19,8 +19,9 @@ const failedRepairs=process.argv[2]==='--scheduled-repeat' ? 3 : 0;
 const pauseAt=['before-claim','after-claim','before-ready'].find(phase=>process.argv[2]==='--pause-'+phase);
 const scheduled=!!pauseAt || failedRepairs>0 || paused || process.argv[2]==='--scheduled-recovery';
 const uninterrupted=process.argv[2]==='--uninterrupted';
-const retryBoundary=scheduled || uninterrupted || ['--retry-boundary','--resume-control'].includes(process.argv[2]);
+const retryBoundary=scheduled || uninterrupted || ['--retry-boundary','--resume-control','--overdue-restart'].includes(process.argv[2]);
 const resumeControl=process.argv[2]==='--resume-control';
+const overdueRestart=process.argv[2]==='--overdue-restart';
 assert.equal(process.argv.length,(takeover || retryBoundary) ? 3 : 2);
 const files=['tests/t06/workflow-worker.mjs','tests/t06/workflow-claims.mjs','workers/core/export-claims.mjs','workers/core/export-authority.mjs','workers/export/recovery-orchestrator.mjs','workers/export/recovery-diagnostics.mjs','workers/core/export-state.mjs','workers/export/scheduled-recovery.mjs','workers/export/local-workflow.mjs','workers/export/r2-objects.mjs','workers/export/private-access.mjs','tests/t06/access-core-worker.mjs','workers/core/export-access.mjs'];
 const modules=Object.fromEntries(await Promise.all(files.map(async file=>[file,{type:'esm',contents:await readFile(file,'utf8') }])));
@@ -84,6 +85,18 @@ try {
   assert.equal(original.status,'running');
   if (!uninterrupted) {
     await mf.dispose(); mf=null;
+    if (overdueRestart) {
+      // Let the persisted retry become due while the runtime is stopped.
+      // Do not invoke the Workflow, mutate its state or advance the clock.
+      let due=false;
+      for (let i=0;i<150;i++) {
+        const retry=retrySnapshot();
+        if (retry?.pending && retry.due) {due=true;break;}
+        await new Promise(resolve=>setTimeout(resolve,100));
+      }
+      assert.equal(due,true,'persisted retry did not become due while stopped');
+      console.log('PASS persisted retry became due while local runtime stopped');
+    }
     mf=new Miniflare(config);
     db=await mf.getD1Database('DB','t06-workflow');
     worker=await mf.getWorker('t06-workflow');
@@ -320,7 +333,7 @@ try {
     if (retryBoundary) {
       const retry=retrySnapshot();
       assert.ok(retry,'persisted page retry missing after observation');
-      console.log(JSON.stringify({uninterrupted,resumeControl,retry}));
+      console.log(JSON.stringify({uninterrupted,resumeControl,overdueRestart,retry}));
       if (status.status==='complete') {
         assert.equal(retry.successes,1);
         assert.equal(retry.pending,false);

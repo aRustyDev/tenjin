@@ -63,6 +63,38 @@ try {
   assert.equal(data.total,0);assert.deepEqual(data.runs,[]);assert.deepEqual(data.suggestions,[]);
   await db.prepare("INSERT INTO permissions VALUES ('a','a','read')").run();
   await db.prepare("INSERT INTO permissions VALUES ('other','b','read')").run();
+  // Withdraw a grant after an earlier row is hydrated while the same page
+  // is still being assembled for a second experiment.
+  await db.prepare("INSERT INTO permissions VALUES ('a','b','read')").run();
+  let firstHydrated=false, raceInjected=false;
+  const raceDb={prepare(sql){
+    const statement=db.prepare(sql);
+    return {bind(...args){
+      const bound=statement.bind(...args);
+      return {
+        async first(){return bound.first();},
+        async all(){
+          if (firstHydrated && !raceInjected && sql.includes('FROM run_params') && args[0]==='b1') {
+            raceInjected=true;
+            await db.prepare("DELETE FROM permissions WHERE credential_id='a' AND experiment_id='a' AND action='read'").run();
+          }
+          const result=await bound.all();
+          if (sql.includes('FROM run_model_outputs') && args[0]==='a1') firstHydrated=true;
+          return result;
+        },
+        async run(){return bound.run();}
+      };
+    }};
+  }};
+  const race=await handleTracking(new Request('http://localhost/api/2.0/mlflow/runs/search',{
+    method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify({experiment_ids:['a','b'],max_results:10})
+  }),raceDb,digest,Math.floor(Date.now()/1000),cursorKey);
+  assert.equal(raceInjected,true,'withdrawal must occur after an earlier row was hydrated');
+  assert.equal(race.status,403,'a page must not return data whose read grant was withdrawn while assembling it');
+  assert.doesNotMatch(await race.text(),/visible|hidden|a1|b1/);
+  await db.prepare("DELETE FROM permissions WHERE credential_id='a' AND experiment_id='b' AND action='read'").run();
+  await db.prepare("INSERT INTO permissions VALUES ('a','a','read')").run();
   const auth={async fetch(request){
     const login=request.headers.get('x-fixture-session');
     if (login==='expired') return new Response(null,{status:401});
