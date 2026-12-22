@@ -15,10 +15,13 @@ from mlflow import MlflowClient
 from mlflow.entities import Dataset, DatasetInput, InputTag, LoggedModelOutput
 
 
-def model_reference_matches(raw_source, sdk_source, model_id):
+def model_reference_matches(raw_source, sdk_source, model_id, *, raw_id=None, sdk_id=None):
     """Both Registry read paths must address the exact locally allocated model."""
     expected = f'models:/{model_id}'
-    return raw_source == expected and sdk_source == expected
+    # The pinned server can omit both direct IDs. A matching URI cannot
+    # override a conflicting identifier returned by either reader.
+    return (bool(model_id) and raw_source == expected and sdk_source == expected
+            and raw_id in (None, model_id) and sdk_id in (None, model_id))
 
 
 def capture():
@@ -85,7 +88,10 @@ def capture():
                 assert loaded_version.run_id == run.info.run_id
                 assert loaded_run.outputs.model_outputs[0].model_id == model.model_id
                 assert raw['run_id'] == run.info.run_id
-                model_link = model_reference_matches(raw['source'], loaded_version.source, model.model_id)
+                model_link = model_reference_matches(
+                    raw['source'], loaded_version.source, model.model_id,
+                    raw_id=raw_model_id, sdk_id=loaded_version.model_id,
+                )
                 return {'sdk': '3.18.0', 'empty_experiment_search': {'count': 0, 'has_next_page': bool(empty_page.token)}, 'dataset': {'label': 'dataset', 'name': 't01-dataset', 'digest': '12345678'}, 'run': {'label': 'run', 'dataset_input': 'dataset', 'model_output': 'logged-model'}, 'logged_model': {'label': 'logged-model', 'name': 't01-logged-model', 'source_run': 'run'}, 'registry_version': {'label': 'registry-version', 'name': 't01-registry', 'source_run': 'run', 'expected_model': 'logged-model', 'observed_model': 'logged-model' if model_link else None, 'source_kind': 'models-uri', 'reverse_tag_matches': True, 'raw_model_id_present': 'model_id' in raw, 'raw_model_id_matches': raw_model_id == model.model_id, 'sdk_model_id_present': loaded_version.model_id is not None, 'model_link_passed': model_link}, 'artifact_source_control': {'source_matches': True, 'raw_model_id_present': False, 'sdk_model_id_present': False}, 'mismatched_model_control': {'status': 400, 'error_code': 'INVALID_PARAMETER_VALUE', 'version_count_unchanged': True, 'wrong_model_backlink_absent': True}}
             finally:
                 session.close()
