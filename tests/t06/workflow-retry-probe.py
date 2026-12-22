@@ -15,12 +15,6 @@ def snapshot(root):
             connection = sqlite3.connect(Path(path).as_uri() + "?mode=ro", uri=True)
             try:
                 connection.execute("BEGIN")
-                events = connection.execute(
-                    "SELECT event, json_extract(metadata,'$.retryDelayMs') FROM states "
-                    "WHERE target='export-page-1-1' AND event IN (10,11,12)"
-                ).fetchall()
-                if not any(event == 12 and delay == 10000 for event, delay in events):
-                    continue
                 # Match exactly the failed attempt. A later finalization retry
                 # or another step must not be mistaken for the interrupted page.
                 retry = connection.execute(
@@ -30,13 +24,18 @@ def snapshot(root):
                     "ON q.hash=s.groupKey || '-' || json_extract(s.metadata,'$.attempt') "
                     "WHERE q.entryType=0 AND q.action=1 AND s.event=12 "
                     "AND s.target='export-page-1-1' AND json_extract(s.metadata,'$.attempt')=1 "
+                    "AND json_extract(s.metadata,'$.retryDelayMs')=10000 "
                     "ORDER BY q.id LIMIT 1"
                 ).fetchone()
                 if retry is None:
                     continue
+                attempts, successes = connection.execute(
+                    "SELECT count(*) FILTER (WHERE event=10), count(*) FILTER (WHERE event=11) "
+                    "FROM states WHERE target='export-page-1-1'"
+                ).fetchone()
                 return {
-                    "attempts": sum(event == 10 for event, _ in events),
-                    "successes": sum(event == 11 for event, _ in events),
+                    "attempts": attempts,
+                    "successes": successes,
                     "pending": not retry[1],
                     "due": retry[0] <= time.time_ns() // 1_000_000,
                 }

@@ -73,6 +73,11 @@ class RetryJournalTest(unittest.TestCase):
         self.seed(attempt=2)
         self.assertIsNone(probe.snapshot(self.scratch.name))
 
+    def test_later_attempt_cannot_supply_the_first_retry_delay(self):
+        self.seed(delay=1000)
+        self.seed(attempt=2, delay=10000)
+        self.assertIsNone(probe.snapshot(self.scratch.name))
+
     def test_another_entry_type_cannot_remove_retry(self):
         self.seed()
         with sqlite3.connect(self.path) as db:
