@@ -53,6 +53,26 @@ test('fixture Worker denies replay, credential reuse, malformed bodies and uncon
     assert.equal((await request()).status,403);
     assert.equal(checks,1);
     assert.equal((await request('delivery',{TRANSPORT_START:{async fetch(){throw Error('unavailable');}}})).status,503);
+    // Exercise the Worker's own deadline. Neither transport unavailability
+    // nor a subsequent definitive denial may create a permit for this epoch.
+    let timeoutCalls=0,expired=false;
+    const stalled={async fetch(_url,{signal}){
+      timeoutCalls++;
+      return new Promise((resolve,reject)=>{
+        const guard=setTimeout(()=>resolve(new Response(null,{status:403})),5000);
+        signal.addEventListener('abort',()=>{
+          clearTimeout(guard);
+          expired=signal.reason?.name==='TimeoutError';
+          reject(signal.reason);
+        },{once:true});
+      });
+    }};
+    assert.equal((await request('delivery',{TRANSPORT_START:stalled})).status,503);
+    assert.equal(expired,true);
+    assert.equal(timeoutCalls,1);
+    assert.equal(sqlite.prepare('SELECT count(*) n FROM hook_send_permits').get().n,0);
+    assert.equal((await request('delivery',{TRANSPORT_START:{async fetch(){return new Response(null,{status:403});}}})).status,403);
+    assert.equal(sqlite.prepare('SELECT count(*) n FROM hook_send_permits').get().n,0);
     // A withdrawal committed while the transport verified the epoch must win.
     env.TRANSPORT_START.fetch=async()=>{
       sqlite.exec("INSERT INTO webhook_subscriptions VALUES('sub',2,0)");
