@@ -13,6 +13,9 @@ import {r2Objects} from '../../workers/export/r2-objects.mjs';
 import {privateExportReader} from '../../workers/export/private-access.mjs';
 if (!process.env.MINIFLARE_MODULE || process.env.TENJIN_R2_LIVE!=='0') throw Error('local Miniflare and TENJIN_R2_LIVE=0 required');
 const {Miniflare}=await import(pathToFileURL(process.env.MINIFLARE_MODULE).href);
+// This diagnostic only varies observation timing for the persisted retry.
+const quietRestart=process.env.TENJIN_LOCAL_QUIET_RESTART==='1';
+if (quietRestart) assert.equal(process.argv[2],'--retry-boundary','quiet restart requires --retry-boundary');
 const takeover=process.argv[2]==='--takeover';
 const paused=process.argv[2]==='--scheduled-paused';
 const failedRepairs=process.argv[2]==='--scheduled-repeat' ? 3 : 0;
@@ -324,6 +327,15 @@ try {
     await assert.rejects(streamExport(job.id,bearer,{state,reader,objects}),/denied/);
     console.log('PASS explicit takeover after simulated lease expiry, stale owner fenced, 101 rows and revocation checked');
   } else {
+    // Isolate status polling from runtime recovery. Leave the restarted
+    // Workflow alone past the ten-second retry deadline. Inspect only its
+    // read-only retry journal before the first status request.
+    if (quietRestart) {
+      await new Promise(resolve=>setTimeout(resolve,12000));
+      const beforeStatus=retrySnapshot();
+      assert.ok(beforeStatus?.due,'retry deadline not reached before first status request');
+      console.log(JSON.stringify({beforeStatus}));
+    }
     let status;
     for(let i=0;i<150;i++) {
       status=await (await worker.fetch(new Request(url))).json();
