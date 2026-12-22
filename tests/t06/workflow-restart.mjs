@@ -13,14 +13,16 @@ import {r2Objects} from '../../workers/export/r2-objects.mjs';
 import {privateExportReader} from '../../workers/export/private-access.mjs';
 if (!process.env.MINIFLARE_MODULE || process.env.TENJIN_R2_LIVE!=='0') throw Error('local Miniflare and TENJIN_R2_LIVE=0 required');
 const {Miniflare}=await import(pathToFileURL(process.env.MINIFLARE_MODULE).href);
+// This diagnostic only varies observation timing for the persisted retry.
+const quietRestart=process.env.TENJIN_LOCAL_QUIET_RESTART==='1';
+if (quietRestart) assert.equal(process.argv[2],'--retry-boundary','quiet restart requires --retry-boundary');
 const takeover=process.argv[2]==='--takeover';
 const paused=process.argv[2]==='--scheduled-paused';
 const failedRepairs=process.argv[2]==='--scheduled-repeat' ? 3 : 0;
 const pauseAt=['before-claim','after-claim','before-ready'].find(phase=>process.argv[2]==='--pause-'+phase);
 const scheduled=!!pauseAt || failedRepairs>0 || paused || process.argv[2]==='--scheduled-recovery';
 const uninterrupted=process.argv[2]==='--uninterrupted';
-const quietRestart=process.argv[2]==='--quiet-restart';
-const retryBoundary=scheduled || uninterrupted || quietRestart || ['--retry-boundary','--resume-control'].includes(process.argv[2]);
+const retryBoundary=scheduled || uninterrupted || ['--retry-boundary','--resume-control'].includes(process.argv[2]);
 const resumeControl=process.argv[2]==='--resume-control';
 assert.equal(process.argv.length,(takeover || retryBoundary) ? 3 : 2);
 const files=['tests/t06/workflow-worker.mjs','tests/t06/workflow-claims.mjs','workers/core/export-claims.mjs','workers/core/export-authority.mjs','workers/export/recovery-orchestrator.mjs','workers/export/recovery-diagnostics.mjs','workers/core/export-state.mjs','workers/export/scheduled-recovery.mjs','workers/export/local-workflow.mjs','workers/export/r2-objects.mjs','workers/export/private-access.mjs','tests/t06/access-core-worker.mjs','workers/core/export-access.mjs'];
