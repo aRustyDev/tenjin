@@ -24,6 +24,12 @@ def model_reference_matches(raw_source, sdk_source, model_id, *, raw_id=None, sd
             and raw_id in (None, model_id) and sdk_id in (None, model_id))
 
 
+def version_matches(raw, sdk, created):
+    """The two versions share a run and a backlink. Require the requested row."""
+    return (raw.get('name') == sdk.name == created.name
+            and str(raw.get('version')) == str(sdk.version) == str(created.version))
+
+
 def capture():
     assert mlflow.__version__ == '3.18.0'
     with socket.socket() as sock:
@@ -68,10 +74,13 @@ def capture():
                 raw_version = session.get(url + '/api/2.0/mlflow/model-versions/get', params={'name': 't01-registry', 'version': version.version}, timeout=10)
                 raw_version.raise_for_status()
                 raw = raw_version.json()['model_version']
+                assert version_matches(raw, loaded_version, version)
                 raw_model_id = raw.get('model_id')
                 artifact = client.get_model_version('t01-registry', artifact_version.version)
                 raw_artifact = session.get(url + '/api/2.0/mlflow/model-versions/get', params={'name': 't01-registry', 'version': artifact_version.version}, timeout=10)
                 raw_artifact.raise_for_status()
+                assert version_matches(raw_artifact.json()['model_version'], artifact, artifact_version)
+                assert str(version.version) != str(artifact_version.version)
                 assert artifact.source == raw_artifact.json()['model_version']['source'] == model.artifact_location
                 assert artifact.model_id is None and 'model_id' not in raw_artifact.json()['model_version']
                 links = json.loads(loaded_model.tags['mlflow.modelVersions'])

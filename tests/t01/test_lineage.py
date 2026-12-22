@@ -1,12 +1,24 @@
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts/t01'))
-from oracle import model_reference_matches
+from oracle import model_reference_matches, version_matches
 
 
 class ModelReferenceTest(unittest.TestCase):
+    def test_same_run_cannot_substitute_another_registry_version(self):
+        created = SimpleNamespace(name='registry', version='2')
+        raw = {'name': 'registry', 'version': 2}
+        self.assertTrue(version_matches(raw, created, created))
+        for other in (dict(raw, version=1), dict(raw, name='other')):
+            with self.subTest(other=other):
+                sdk = SimpleNamespace(**other)
+                self.assertFalse(version_matches(other, created, created))
+                self.assertFalse(version_matches(raw, sdk, created))
+                self.assertFalse(version_matches(other, sdk, created))
+
     def test_conflicting_direct_identifiers_override_matching_sources(self):
         source = 'models:/m-one'
         for raw, sdk, expected in (
