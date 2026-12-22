@@ -6,7 +6,7 @@ import {pathToFileURL} from 'node:url';
 import {createHash} from 'node:crypto';
 if (!process.env.MINIFLARE_MODULE || process.env.TENJIN_R2_LIVE!=='0') throw Error('local Miniflare and TENJIN_R2_LIVE=0 required');
 const {Miniflare}=await import(pathToFileURL(process.env.MINIFLARE_MODULE).href);
-const files=['tests/t06/access-core-worker.mjs','tests/t06/access-caller-worker.mjs','workers/core/export-access.mjs'];
+const files=['tests/t06/access-core-worker.mjs','tests/t06/access-caller-worker.mjs','workers/core/export-access.mjs','workers/core/export-authority.mjs'];
 const modules=Object.fromEntries(await Promise.all(files.map(async file=>[file,{type:'esm',contents:await readFile(file,'utf8') }])));
 const directory=await mkdtemp(join(tmpdir(),'tenjin-access-'));
 let mf;

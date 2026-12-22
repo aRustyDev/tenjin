@@ -96,8 +96,8 @@ try {
     assert.equal((await call('admin','/'+id,'PATCH',patch)).status,400);
   }
   // Inject a change after signing but before the final send decision.
-  const attempt = async (alter,receive) => admin.fetch(req('admin','/'+id+'/test','POST',{}),{
-    LOCAL_ONLY:'synthetic',TEST_SIGNING_KEY:key,TEST_RECEIVER:{fetch:receive},
+  const attempt = async (alter,receive,signingKey=key) => admin.fetch(req('admin','/'+id+'/test','POST',{}),{
+    LOCAL_ONLY:'synthetic',TEST_SIGNING_KEY:signingKey,TEST_RECEIVER:{fetch:receive},
     HOOK_STATE:{async fetch(request) {
       if ((await request.clone().json()).operation==='confirm') await alter();
       return state.fetch(request);
@@ -108,6 +108,20 @@ try {
   const ambiguous = await attempt(async () => {},lost);
   assert.equal(ambiguous.status,200);
   assert.equal((await ambiguous.json()).result.success,false);
+  let finishReceiver;
+  let timedOutEffects = 0;
+  const pendingReceiver = new Promise(resolve => { finishReceiver = resolve; });
+  try {
+    const timedOut = await attempt(async () => {}, async () => {
+      timedOutEffects++;
+      await pendingReceiver;
+      return new Response('late synthetic result');
+    });
+    assert.equal(timedOut.status,200);
+    assert.deepEqual((await timedOut.json()).result,{success:false,error_message:'Webhook test outcome unknown'});
+    assert.equal(timedOutEffects,1);
+  } finally { finishReceiver(); }
+  assert.equal((await attempt(async () => {},lost,'')).status,503);
   assert.equal((await attempt(() => call('admin','/'+id,'PATCH',{name:'new-revision'}),lost)).status,403);
   assert.equal((await attempt(() => db.prepare("UPDATE local_webhook_grants SET can_read=0 WHERE credential_id='admin'").run(),lost)).status,403);
   await db.prepare("UPDATE local_webhook_grants SET can_read=1 WHERE credential_id='admin'").run();
@@ -115,6 +129,7 @@ try {
   await db.prepare("UPDATE credentials SET expires_at=unixepoch()+300 WHERE id='admin'").run();
   assert.equal((await attempt(() => db.prepare("UPDATE local_webhook_grants SET can_test=0 WHERE credential_id='admin'").run(),lost)).status,403);
   assert.equal(sends,1);
+  assert.equal(timedOutEffects,1);
   assert.equal((await effects()).length,3);
   await db.prepare("UPDATE credentials SET revoked=1 WHERE id='admin'").run();
   assert.equal((await call('admin','/'+id)).status,403);

@@ -3,7 +3,7 @@
 const enc=new TextEncoder();
 const fieldsAllowed=new Set(['id','run_id','experiment_id','user_id','start_time','run_name']);
 const tokenPattern=/^Bearer ([A-Za-z0-9._~-]{16,256})$/;
-async function tokenDigest(header) {
+export async function tokenDigest(header) {
   const match=tokenPattern.exec(header ?? '');
   if (!match) return null;
   const hash=await crypto.subtle.digest('SHA-256',enc.encode(match[1]));

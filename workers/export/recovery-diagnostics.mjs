@@ -1,3 +1,4 @@
+import {exportAuthority} from '../core/export-authority.mjs';
 // Local fixture only. This journal records operator intent; it does not control
 // a Workflow or fence its ledger. Callers must authenticate before using it.
 export function recoveryDiagnostics(db) {
@@ -11,11 +12,15 @@ export function recoveryDiagnostics(db) {
       const result = await db.prepare("INSERT OR IGNORE INTO fixture_export_controls(job_id,desired,version) VALUES (?,'running',0)").bind(jobId).run();
       return result.meta.changes === 1;
     },
-    async set(jobId, expectedVersion, desired) {
-      if (!jobId || !Number.isSafeInteger(expectedVersion) || expectedVersion < 0 || !['running','paused'].includes(desired)) throw Error('invalid control');
+    async setAuthorized(jobId, expectedVersion, desired, digest, now) {
+      if (!jobId || typeof digest !== 'string' || !/^[0-9a-f]{64}$/.test(digest) || !Number.isSafeInteger(now) || !Number.isSafeInteger(expectedVersion) || expectedVersion < 0 || !['running','paused'].includes(desired)) throw Error('invalid control');
       // D1 change counts can include the trigger that invalidates the lease.
       // Only the control row itself establishes that this version won.
-      const result = await db.prepare('UPDATE fixture_export_controls SET desired=?,version=version+1 WHERE job_id=? AND version=? RETURNING version').bind(desired,jobId,expectedVersion).first();
+      const result = await db.prepare(`UPDATE fixture_export_controls SET desired=?,version=version+1
+        WHERE job_id=? AND version=? AND desired<>? AND EXISTS (
+          SELECT 1 FROM export_jobs j JOIN credentials c ON c.id=j.principal
+          WHERE j.id=fixture_export_controls.job_id AND c.digest=? AND ${exportAuthority}
+        ) RETURNING version`).bind(desired,jobId,expectedVersion,desired,digest,now).first();
       return result?.version === expectedVersion+1;
     },
   };

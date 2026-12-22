@@ -43,7 +43,7 @@ try {
   created=true;
   await client.query('SET search_path TO '+schema);
   await client.query(readFileSync(resolve(dir,'mlflow-store.sql'),'utf8'));
-  await client.query("INSERT INTO mlflow_policy(scope,subscriber,revision,enabled) VALUES ('scope','a',1,true),('scope','b',1,true)");
+  await client.query("INSERT INTO mlflow_policy(scope,subscriber,revision,enabled,receiver) VALUES ('scope','a',1,true,'https://receiver.invalid/a'),('scope','b',1,true,'https://receiver.invalid/b')");
   const store=mlflowStore(client);
   const local=id=>sqlite.prepare('SELECT * FROM hook_receipts WHERE delivery_id=?').get(id);
   async function project(id,epoch,scope='scope') {
@@ -57,23 +57,32 @@ try {
   for (const sub of ['a','b']) {
     const {delivery_id:id}=await admit(db,event,sub,1);
     assert.ok(await bindTransport(db,'scope',id,event,sub,1));
-    const entry={id,subscriber:sub,revision:1,body:Buffer.from('{}'),timestamp:1};
+    const entry={id,subscriber:sub,revision:1,body:Buffer.from('{}'),timestamp:1,sendBudget:2};
     for(let i=0;i<2;i++) assert.equal((await store.admit('scope',entry)).id,id);
     const first=await store.claim('scope',id,100,110);
     assert.equal(await store.claim('scope',id,101,111),null);
-    assert.ok(await store.start('scope',id,first.epoch,102));
+    const firstStart=await store.start('scope',id,first.epoch,102);
+    assert.ok(firstStart);
+    if (contained) {
+      assert.equal(await store.deadLetter('scope',id,first.epoch,102),false);
+      assert.ok(await store.authorizeSend('scope',firstStart,102));
+      assert.equal(await store.deadLetter('scope',id,first.epoch,102),false);
+    }
     assert.equal(await project(id,first.epoch),false);
     assert.ok(await store.settle('scope',id,first.epoch,103,'pending',1,'retryable_http'));
     assert.equal(await project(id,first.epoch,'foreign'),false);
     assert.ok(await project(id,first.epoch));
     const next=await store.claim('scope',id,105,115);
-    assert.ok(await store.start('scope',id,next.epoch,106));
+    const nextStart=await store.start('scope',id,next.epoch,106);
+    assert.ok(nextStart);
+    if (contained) assert.ok(await store.authorizeSend('scope',nextStart,106));
     assert.equal(await store.settle('scope',id,first.epoch,107,'success'),false);
     if(sub==='a') {
       assert.ok(await store.settle('scope',id,next.epoch,108,'success'));
       assert.equal(await store.deadLetter('scope',id,next.epoch,109),false);
     } else {
-      assert.ok(await store.deadLetter('scope',id,next.epoch,108));
+      if (contained) assert.equal(await store.deadLetter('scope',id,next.epoch,108),false);
+      assert.ok(await store.deadLetter('scope',id,next.epoch,contained ? 115 : 108));
     }
     assert.ok(await project(id,next.epoch));
     await markDispatched(db,id);

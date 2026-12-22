@@ -13,6 +13,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
+      TENJIN_HOSTED_WEBHOOKS: '0'
       TENJIN_LOCAL_POSITIVE_REPLAY: '0'
       TENJIN_R2_LIVE: '0'
       TENJIN_D1_MODE: local
@@ -73,6 +74,7 @@ jobs:
           node tests/t06/workflow-restart.mjs --pause-after-claim
           node tests/t06/workflow-restart.mjs --pause-before-ready
           node tests/t06/private-access-runtime.mjs
+          node --test tests/t06/recovery-orchestrator.test.mjs tests/t06/recovery-authority.test.mjs
           "$PYTHON" -B -m unittest discover -s tests/t02-d1 -p 'test_*.py' -v
       - name: Run prototype fixtures
         env:
