@@ -5,3 +5,32 @@ The local Workflow harness exercises synthetic D1, R2 and private Core service b
 The local restart test deliberately distinguishes native automatic restart, a persisted retry boundary, and explicit or scheduled takeover. The first two can remain blocked even when the latter pass. A blocked native restart must not be represented as a pass or as evidence of hosted behavior. The harness captures the state of the first page, second-page intent, fence, lease and retry journal while keeping partial exports unavailable. The retry journal probe is tied to the pinned Miniflare version and is diagnostic only.
 
 Core and export OBS-v1 logs, metrics and traces require independently reviewed evidence; these local behavioral tests do not establish hosted telemetry readiness. Avoid including bearer credentials or row contents in operational logs.
+
+## Local retry wakeup comparison
+
+The pinned local Workflows engine was tested with the same one-time failed
+second page and a persisted ten-second retry. In the uninterrupted control,
+the retry ran and the original instance completed 101 rows. After disposing
+and recreating Miniflare, the retry remained pending and due while the original
+instance reported running and the ledger remained at 100 rows. An explicit
+pause/resume after recreation completed the same 101-row job. Scheduled recovery
+and an explicit takeover also completed, but are separate controls.
+
+Run the observations separately with node tests/t06/workflow-restart.mjs
+and each of these arguments: --uninterrupted, --retry-boundary,
+--overdue-restart, --resume-control, --scheduled-repeat, and --takeover.
+
+The overdue-restart case keeps the local runtime stopped until the persisted
+retry becomes due, then starts it without changing the journal or clock. It
+remained blocked at 100 rows, as did the ordinary recreated-runtime case.
+Each blocked case exits 2, retains an active fence and refuses partial
+downloads. The journal probe is specific to the pinned runtime and its
+classification must not trigger pause, resume or takeover. The source
+and evidence support a local wakeup gap across runtime recreation; they do not
+prove a hosted runtime failure or establish its underlying cause.
+
+Run python3 -B -m unittest discover -s tests/t06 -p test_workflow_retry_probe.py
+to check the read-only probe's matching of the failing page and first attempt,
+deadline, and later removal. These synthetic SQLite tests do not establish
+hosted workflow behavior. All temporary journals and runtime state are removed
+by their fixtures after each invocation.
