@@ -66,6 +66,10 @@ jobs:
           node tests/t06/workflow-runtime.mjs
           node tests/t06/scheduled-workflow-runtime.mjs
           node tests/t06/scheduled-cleanup.mjs
+          # Runtime-dispatched lease repair, separate from native retry diagnostics.
+          for mode in restart retry paused revoked; do
+            node tests/t06/workflow-restart.mjs "--watchdog-$mode"
+          done
           node tests/t06/workflow-restart.mjs --takeover
           node tests/t06/workflow-restart.mjs --scheduled-recovery
           node tests/t06/workflow-restart.mjs --scheduled-repeat

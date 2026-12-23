@@ -34,3 +34,26 @@ to check the read-only probe's matching of the failing page and first attempt,
 deadline, and later removal. These synthetic SQLite tests do not establish
 hosted workflow behavior. All temporary journals and runtime state are removed
 by their fixtures after each invocation.
+
+## One-shot unattended repair after lease expiry
+
+The local watchdog fixture arms a per-job SQLite Durable Object before a
+duplicate-safe start. Its only input is an admitted job reference. The local
+test uses a 13-second initial lease, a 14-second wake and a 19-second quiet
+period after Miniflare is recreated. These are synthetic test parameters.
+The alarm defers a still-live claim. At expiry it rechecks permissions and
+uses the existing versioned reconciler. The replacement must independently
+win the conditional D1 claim. Paused or revoked work cannot publish.
+
+With the local fixture environment run
+`node tests/t06/workflow-restart.mjs` separately with `--watchdog-restart`,
+`--watchdog-retry`, `--watchdog-paused` and `--watchdog-revoked`. Inspect
+`t06.local.watchdog`. Both interruption cases must publish once before the
+first binding read, retain page one, verify page two against its original
+intent and stream 101 verified rows. The two negative cases must retain the
+partial job privately with zero ready transitions.
+
+This exercises a replacement at a new fence. Keep the unmodified no-argument
+and `--retry-boundary` controls separate. Their original instance still
+stalls. No production binding, recurring repair, automatic recovery of a
+second interrupted replacement or hosted behavior is claimed.
