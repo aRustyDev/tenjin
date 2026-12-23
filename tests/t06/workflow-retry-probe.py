@@ -7,7 +7,7 @@ import sys
 import time
 
 
-def snapshot(root):
+def snapshot(root, *, timing=False):
     # Miniflare 5.20261129.0-beta writes an append-only add/remove journal.
     # A historical enqueue alone is not proof that the retry is still pending.
     for path in glob.glob(root + "/workflows/*/*.sqlite"):
@@ -33,12 +33,18 @@ def snapshot(root):
                     "SELECT count(*) FILTER (WHERE event=10), count(*) FILTER (WHERE event=11) "
                     "FROM states WHERE target='export-page-1-1'"
                 ).fetchone()
-                return {
+                observed_ms = time.time_ns() // 1_000_000
+                result = {
                     "attempts": attempts,
                     "successes": successes,
                     "pending": not retry[1],
-                    "due": retry[0] <= time.time_ns() // 1_000_000,
+                    "due": retry[0] <= observed_ms,
                 }
+                if timing:
+                    result["deadlineMs"] = retry[0]
+                    result["observedMs"] = observed_ms
+                    result["overdueMs"] = max(0, observed_ms - retry[0])
+                return result
             finally:
                 connection.close()
         except sqlite3.Error:
@@ -48,7 +54,7 @@ def snapshot(root):
 
 
 if __name__ == "__main__":
-    result = snapshot(sys.argv[1])
+    result = snapshot(sys.argv[1], timing=sys.argv[2:] == ["--timing"])
     if result is None:
         sys.exit(1)
     print(json.dumps(result))

@@ -35,12 +35,12 @@ const config={host:'127.0.0.1',resourcePersistencePath:directory,workers:[
   {config:{name:'core',compatibilityDate:'2026-12-06',manifest:{mainModule:'tests/t06/access-core-worker.mjs',modules},env:{DB:{type:'d1',id:'t06-wf-db'}}}},
 ]};
 function retrySnapshot() {
-  const probe=spawnSync('python3',['tests/t06/workflow-retry-probe.py',directory],{encoding:'utf8'});
+  const probe=spawnSync('python3',['tests/t06/workflow-retry-probe.py',directory,'--timing'],{encoding:'utf8'});
   if (probe.status===1) return null;
   assert.equal(probe.status,0,'retry metadata unavailable');
   return JSON.parse(probe.stdout);
 }
-let mf;
+let mf, beforeRestart;
 try {
   mf=new Miniflare(config);
   let db=await mf.getD1Database('DB','t06-workflow');
@@ -76,7 +76,7 @@ try {
     let observed=false;
     for (let i=0;i<100;i++) {
       const retry=retrySnapshot();
-      if (retry?.pending && !retry.due && retry.attempts===1) { observed=true; break; }
+      if (retry?.pending && !retry.due && retry.attempts===1) { beforeRestart=retry; observed=true; break; }
       await new Promise(resolve=>setTimeout(resolve,25));
     }
     assert.equal(observed,true,'persisted retry boundary not observed');
@@ -101,6 +101,18 @@ try {
       console.log('PASS persisted retry became due while local runtime stopped');
     }
     mf=new Miniflare(config);
+    if (quietRestart) {
+      // Wait for runtime startup only. Leave the D1 binding, status endpoint
+      // and Workflow untouched until the persisted due time has passed.
+      await mf.ready;
+      const wait=Math.max(0,beforeRestart.deadlineMs-Date.now()+2000);
+      assert.ok(wait<=13000,'unexpected retry deadline');
+      await new Promise(resolve=>setTimeout(resolve,wait));
+      const quiet=retrySnapshot();
+      assert.equal(quiet?.deadlineMs,beforeRestart.deadlineMs);
+      assert.ok(quiet.due);
+      console.log(JSON.stringify({event:'before-binding-read',quiet}));
+    }
     db=await mf.getD1Database('DB','t06-workflow');
     worker=await mf.getWorker('t06-workflow');
   }
@@ -331,7 +343,7 @@ try {
     // Workflow alone past the ten-second retry deadline. Inspect only its
     // read-only retry journal before the first status request.
     if (quietRestart) {
-      await new Promise(resolve=>setTimeout(resolve,12000));
+      // Report again after the binding read, before any Workflow request.
       const beforeStatus=retrySnapshot();
       assert.ok(beforeStatus?.due,'retry deadline not reached before first status request');
       console.log(JSON.stringify({beforeStatus}));

@@ -55,6 +55,18 @@ class RetryJournalTest(unittest.TestCase):
             {"attempts": 1, "successes": 0, "pending": True, "due": True},
         )
 
+    def test_timing_distinguishes_due_from_a_removed_wakeup(self):
+        self.seed()
+        first = probe.snapshot(self.scratch.name, timing=True)
+        self.assertGreaterEqual(first["overdueMs"], 60000)
+        self.assertTrue(first["pending"])
+        with sqlite3.connect(self.path) as db:
+            db.execute("INSERT INTO priority_queue VALUES (2, 0, 0, 'group-1', 0)")
+        removed = probe.snapshot(self.scratch.name, timing=True)
+        self.assertEqual(removed["deadlineMs"], first["deadlineMs"])
+        self.assertTrue(removed["due"])
+        self.assertFalse(removed["pending"])
+
     def test_future_retry_and_committed_removal(self):
         self.seed(due=False)
         self.assertEqual(probe.snapshot(self.scratch.name)["due"], False)
