@@ -25,11 +25,12 @@
     "wrong_model_backlink_absent": true
   },
   "registry_version": {
+    "direct_identity": "absent",
     "expected_model": "logged-model",
     "label": "registry-version",
     "model_link_passed": true,
     "name": "t01-registry",
-    "observed_model": "logged-model",
+    "observed_model": null,
     "raw_model_id_matches": false,
     "raw_model_id_present": false,
     "reverse_tag_matches": true,
