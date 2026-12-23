@@ -19,7 +19,11 @@ The [normalized result](lineage.json) records the pinned upstream response.
 The Registry accepts `model_id`, but the SQL version constructor and the
 version protobuf conversions omit it from raw and SDK readback. Preserve that
 observation as a compatibility constraint. The artifact-location source is
-retained as a separate control.
+retained as a separate control. The `direct_identity` result distinguishes
+`absent`, `partial`, `contradictory` and `matched` readbacks. Only a match on
+both readers populates `observed_model`. Run `python scripts/t01/oracle.py --require-model-id`
+to check the strict gate. A valid source URI can still pass `model_link_passed`
+while that strict gate fails.
 
 For the direct relationship, create a version with the exact source
 `models:/<logged-model-id>` and matching `model_id`. Both the raw API and the

@@ -4,10 +4,25 @@ from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts/t01'))
-from oracle import model_reference_matches, version_matches
+from oracle import direct_identity, model_reference_matches, version_matches
 
 
 class ModelReferenceTest(unittest.TestCase):
+    def test_direct_identity_is_separate_from_source_and_backlink(self):
+        source = {'source': 'models:/m-one', 'reverse_tag_matches': True}
+        for fields, sdk, expected in (
+            ({}, None, 'absent'),
+            ({'model_id': 'm-one'}, None, 'partial'),
+            ({}, 'm-one', 'partial'),
+            ({'model_id': 'm-one'}, 'm-one', 'matched'),
+            ({'model_id': 'm-two'}, 'm-one', 'contradictory'),
+            ({'model_id': 'm-one'}, 'm-two', 'contradictory'),
+            ({'model_id': None}, None, 'contradictory'),
+            ({'model_id': ''}, None, 'contradictory'),
+        ):
+            with self.subTest(fields=fields, sdk=sdk):
+                self.assertEqual(direct_identity({**source, **fields}, sdk, 'm-one'), expected)
+
     def test_same_run_cannot_substitute_another_registry_version(self):
         created = SimpleNamespace(name='registry', version='2')
         raw = {'name': 'registry', 'version': 2}

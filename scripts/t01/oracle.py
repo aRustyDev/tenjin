@@ -24,6 +24,19 @@ def model_reference_matches(raw_source, sdk_source, model_id, *, raw_id=None, sd
             and raw_id in (None, model_id) and sdk_id in (None, model_id))
 
 
+def direct_identity(raw, sdk_id, expected):
+    """Classify a direct field without inferring it from a URI or backlink."""
+    if not isinstance(expected, str) or not expected:
+        raise ValueError('expected a model identifier')
+    if ('model_id' in raw and raw['model_id'] != expected) or sdk_id not in (None, expected):
+        return 'contradictory'
+    if 'model_id' not in raw and sdk_id is None:
+        return 'absent'
+    if raw.get('model_id') == sdk_id == expected:
+        return 'matched'
+    return 'partial'
+
+
 def version_matches(raw, sdk, created):
     """The two versions share a run and a backlink. Require the requested row."""
     return (raw.get('name') == sdk.name == created.name
@@ -76,6 +89,9 @@ def capture():
                 raw = raw_version.json()['model_version']
                 assert version_matches(raw, loaded_version, version)
                 raw_model_id = raw.get('model_id')
+                direct = direct_identity(raw, loaded_version.model_id, model.model_id)
+                assert direct != 'contradictory'
+                assert loaded_model.model_id == model.model_id != other.model_id
                 artifact = client.get_model_version('t01-registry', artifact_version.version)
                 raw_artifact = session.get(url + '/api/2.0/mlflow/model-versions/get', params={'name': 't01-registry', 'version': artifact_version.version}, timeout=10)
                 raw_artifact.raise_for_status()
@@ -101,7 +117,7 @@ def capture():
                     raw['source'], loaded_version.source, model.model_id,
                     raw_id=raw_model_id, sdk_id=loaded_version.model_id,
                 )
-                return {'sdk': '3.18.0', 'empty_experiment_search': {'count': 0, 'has_next_page': bool(empty_page.token)}, 'dataset': {'label': 'dataset', 'name': 't01-dataset', 'digest': '12345678'}, 'run': {'label': 'run', 'dataset_input': 'dataset', 'model_output': 'logged-model'}, 'logged_model': {'label': 'logged-model', 'name': 't01-logged-model', 'source_run': 'run'}, 'registry_version': {'label': 'registry-version', 'name': 't01-registry', 'source_run': 'run', 'expected_model': 'logged-model', 'observed_model': 'logged-model' if model_link else None, 'source_kind': 'models-uri', 'reverse_tag_matches': True, 'raw_model_id_present': 'model_id' in raw, 'raw_model_id_matches': raw_model_id == model.model_id, 'sdk_model_id_present': loaded_version.model_id is not None, 'model_link_passed': model_link}, 'artifact_source_control': {'source_matches': True, 'raw_model_id_present': False, 'sdk_model_id_present': False}, 'mismatched_model_control': {'status': 400, 'error_code': 'INVALID_PARAMETER_VALUE', 'version_count_unchanged': True, 'wrong_model_backlink_absent': True}}
+                return {'sdk': '3.18.0', 'empty_experiment_search': {'count': 0, 'has_next_page': bool(empty_page.token)}, 'dataset': {'label': 'dataset', 'name': 't01-dataset', 'digest': '12345678'}, 'run': {'label': 'run', 'dataset_input': 'dataset', 'model_output': 'logged-model'}, 'logged_model': {'label': 'logged-model', 'name': 't01-logged-model', 'source_run': 'run'}, 'registry_version': {'label': 'registry-version', 'name': 't01-registry', 'source_run': 'run', 'expected_model': 'logged-model', 'observed_model': 'logged-model' if direct == 'matched' else None, 'direct_identity': direct, 'source_kind': 'models-uri', 'reverse_tag_matches': True, 'raw_model_id_present': 'model_id' in raw, 'raw_model_id_matches': raw_model_id == model.model_id, 'sdk_model_id_present': loaded_version.model_id is not None, 'model_link_passed': model_link}, 'artifact_source_control': {'source_matches': True, 'raw_model_id_present': False, 'sdk_model_id_present': False}, 'mismatched_model_control': {'status': 400, 'error_code': 'INVALID_PARAMETER_VALUE', 'version_count_unchanged': True, 'wrong_model_backlink_absent': True}}
             finally:
                 session.close()
                 server.terminate()
@@ -115,5 +131,7 @@ def capture():
 if __name__ == '__main__':
     result = capture()
     print(json.dumps(result, indent=2, sort_keys=True))
+    if '--require-model-id' in sys.argv and result['registry_version']['direct_identity'] != 'matched':
+        sys.exit(1)
     if not result['registry_version']['model_link_passed']:
         sys.exit(1)
