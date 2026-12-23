@@ -16,17 +16,19 @@ const {Miniflare}=await import(pathToFileURL(process.env.MINIFLARE_MODULE).href)
 // This diagnostic only varies observation timing for the persisted retry.
 const quietRestart=process.env.TENJIN_LOCAL_QUIET_RESTART==='1';
 if (quietRestart) assert.equal(process.argv[2],'--retry-boundary','quiet restart requires --retry-boundary');
+const watch=['restart','retry','paused','revoked'].find(mode=>process.argv[2]==='--watchdog-'+mode);
 const takeover=process.argv[2]==='--takeover';
 const paused=process.argv[2]==='--scheduled-paused';
 const failedRepairs=process.argv[2]==='--scheduled-repeat' ? 3 : 0;
 const pauseAt=['before-claim','after-claim','before-ready'].find(phase=>process.argv[2]==='--pause-'+phase);
 const scheduled=!!pauseAt || failedRepairs>0 || paused || process.argv[2]==='--scheduled-recovery';
 const uninterrupted=process.argv[2]==='--uninterrupted';
-const retryBoundary=scheduled || uninterrupted || ['--retry-boundary','--resume-control','--overdue-restart'].includes(process.argv[2]);
+const retryBoundary=(!!watch && watch!=='restart') || scheduled || uninterrupted || ['--retry-boundary','--resume-control','--overdue-restart'].includes(process.argv[2]);
 const resumeControl=process.argv[2]==='--resume-control';
 const overdueRestart=process.argv[2]==='--overdue-restart';
-assert.equal(process.argv.length,(takeover || retryBoundary) ? 3 : 2);
+assert.equal(process.argv.length,(watch || takeover || retryBoundary) ? 3 : 2);
 const files=['tests/t06/workflow-worker.mjs','tests/t06/workflow-claims.mjs','workers/core/export-claims.mjs','workers/core/export-authority.mjs','workers/export/recovery-orchestrator.mjs','workers/export/recovery-diagnostics.mjs','workers/core/export-state.mjs','workers/export/scheduled-recovery.mjs','workers/export/local-workflow.mjs','workers/export/r2-objects.mjs','workers/export/private-access.mjs','tests/t06/access-core-worker.mjs','workers/core/export-access.mjs'];
+if (watch) files.push('tests/t06/watchdog-worker.mjs');
 const modules=Object.fromEntries(await Promise.all(files.map(async file=>[file,{type:'esm',contents:await readFile(file,'utf8') }])));
 const directory=await mkdtemp(join(tmpdir(),'tenjin-workflow-restart-'));
 const token='fixture-workflow-owner-token-123456';
@@ -40,7 +42,14 @@ function retrySnapshot() {
   assert.equal(probe.status,0,'retry metadata unavailable');
   return JSON.parse(probe.stdout);
 }
-let mf, beforeRestart;
+if (watch) {
+  const local=config.workers[0].config;
+  local.manifest.mainModule='tests/t06/watchdog-worker.mjs';
+  local.exports.ExportWatchdog={type:'durable-object',storage:'sqlite'};
+  local.env.WATCH={type:'durable-object',worker:local.name,exportName:'ExportWatchdog'};
+  local.env.RECOVER_EXPIRED.value='yes';
+}
+let mf, beforeRestart, intentBefore, readyAt, firstRead;
 try {
   mf=new Miniflare(config);
   let db=await mf.getD1Database('DB','t06-workflow');
@@ -49,7 +58,13 @@ try {
     const sql=(await readFile(file,'utf8')).replace(/^\s*--.*$/gm,'');
     await db.batch(sql.match(/\s*(?:CREATE TRIGGER\b[\s\S]*?\bEND|[^;]+);/g).map(s=>db.prepare(s)));
   }
-  if (scheduled) await installControls(db);
+  if (scheduled || watch) await installControls(db);
+  if (watch) await db.batch([
+    db.prepare('CREATE TABLE fixture_alarm(job_id TEXT, due INTEGER, finished INTEGER, result TEXT)'),
+    db.prepare('CREATE TABLE fixture_publication(job_id TEXT, at INTEGER)'),
+    db.prepare(`CREATE TRIGGER fixture_published AFTER INSERT ON fixture_ready BEGIN
+      INSERT INTO fixture_publication VALUES(NEW.job_id,CAST(unixepoch('subsec')*1000 AS INTEGER)); END`),
+  ]);
   await db.prepare('CREATE TABLE fixture_faults(job_id TEXT PRIMARY KEY)').run();
   await db.prepare('CREATE TABLE fixture_revocations(job_id TEXT PRIMARY KEY)').run();
   await db.prepare('CREATE TABLE fixture_cas_revocations(job_id TEXT PRIMARY KEY)').run();
@@ -63,7 +78,11 @@ try {
   const job=await admission.json();
   let worker=await mf.getWorker('t06-workflow');
   const url=`http://local.test/?id=${job.id}`;
-  assert.equal((await worker.fetch(new Request(url,{method:'POST'}))).status,200);
+  const start=authorization=>worker.fetch(new Request(url,{method:'POST',headers:{authorization}}));
+  if (watch) assert.equal((await start('Bearer wrong')).status,404);
+  if (watch) {
+    for (let attempt=0;attempt<2;attempt++) assert.equal((await start('Bearer '+token)).status,200);
+  } else assert.equal((await worker.fetch(new Request(url,{method:'POST'}))).status,200);
   let fault=false;
   for(let i=0;i<400;i++) {
     fault=!!await db.prepare('SELECT job_id FROM fixture_faults WHERE job_id=?').bind(job.id).first();
@@ -86,6 +105,16 @@ try {
   assert.equal(first.count,100);
   const original=await exportState(db).get(job.id);
   assert.equal(original.status,'running');
+  if (watch) {
+    const state=exportState(db);
+    intentBefore=await state.getIntent(job.id,1);
+    assert.equal(typeof intentBefore,'string');
+    assert.equal(await state.getChunk(job.id,1),null);
+    assert.equal(original.fence,1);
+    if (watch==='paused') assert.equal((await worker.fetch(new Request(url+'&desired=paused',
+      {method:'PATCH',headers:{authorization:'Bearer '+token,'if-match':'"0"'}}))).status,200);
+    if (watch==='revoked') await db.prepare("UPDATE credentials SET revoked=1 WHERE id='owner'").run();
+  }
   if (!uninterrupted) {
     await mf.dispose(); mf=null;
     if (overdueRestart) {
@@ -101,6 +130,13 @@ try {
       console.log('PASS persisted retry became due while local runtime stopped');
     }
     mf=new Miniflare(config);
+    if (watch) {
+      await mf.ready;
+      readyAt=Date.now();
+      // No operator tick, binding read, status poll or lease edit after restart.
+      await new Promise(resolve=>setTimeout(resolve,19000));
+      firstRead=Date.now();
+    }
     if (quietRestart) {
       // Wait for runtime startup only. Leave the D1 binding, status endpoint
       // and Workflow untouched until the persisted due time has passed.
@@ -119,7 +155,10 @@ try {
   let state=exportState(db);
   if (resumeControl) await worker.fetch(new Request(url,{method:'PATCH'}));
   assert.deepEqual(await state.getChunk(job.id,0),first);
-  if (scheduled) {
+  if (watch) {
+    await (await import('./watchdog-check.mjs')).checkWatchdog({mf,db,original,first,intent:intentBefore,
+      mode:watch,bearer:'Bearer '+token,readyAt,firstRead});
+  } else if (scheduled) {
     // This is a scheduled repair, distinct from native automatic resume.
     // Wait for wall-clock expiry. Never edit the lease or resume the holder.
     const tick=async()=>assert.equal((await worker.scheduled({
