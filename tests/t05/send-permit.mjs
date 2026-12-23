@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {transportPermitService} from '../../workers/core/hook-transport-permit.mjs';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import {admit,bindTransport,permitTransportStart,projectSettlement} from '../../workers/core/hook-state.mjs';
@@ -14,7 +15,33 @@ for(const args of [[a.delivery_id,'a',1,'other'],[a.delivery_id,'b',1],[a.delive
 assert.equal(await permit(a.delivery_id,'a',2),true);
 assert.equal(await permit(a.delivery_id,'a',2),false);
 assert.equal(await permit(a.delivery_id,'a',1),false);
-sqlite.exec("INSERT INTO webhook_subscriptions VALUES ('a',2,'registered_model.created',0),('b',2,'registered_model.created',0)");
+// Failures at the private verifier and changes during its asynchronous
+// read must be distinguishable. Neither may produce an extra D1 permit.
+const token='p'.repeat(43);
+async function verify(epoch,verifyStart) {
+  const response=await transportPermitService(db,'scope',token,verifyStart).fetch(
+    new Request('https://tenjin-permit.example.invalid/start',{
+      method:'POST',headers:{authorization:'Bearer '+token},
+      body:JSON.stringify({scope:'scope',epoch,id:b.delivery_id}),
+    }));
+  assert.equal(await response.text(),'');
+  return response.status;
+}
+const permits=()=>sqlite.prepare('SELECT count(*) n FROM hook_send_permits WHERE delivery_id=?').get(b.delivery_id).n;
+assert.equal(await verify(1,async()=>false),403);
+assert.equal(await verify(1,async()=>{throw Error('private verifier unavailable');}),503);
+assert.equal(permits(),0);
+assert.equal(await verify(1,async()=>true),204);
+assert.equal(await verify(1,async()=>true),403);
+assert.equal(permits(),1);
+assert.equal(await verify(2,async()=>{
+  sqlite.exec("INSERT INTO webhook_subscriptions VALUES ('b',2,'registered_model.created',0)");
+  return true;
+}),403);
+assert.equal(permits(),1);
+console.log(JSON.stringify({event:'permit_recheck',denied:403,unavailable:503,recovered:204,
+  duplicate:403,withdrawn:403,permits:permits()}));
+sqlite.exec("INSERT INTO webhook_subscriptions VALUES ('a',2,'registered_model.created',0)");
 assert.equal(sqlite.prepare('SELECT count(*) n FROM hook_send_permits WHERE delivery_id=?').get(a.delivery_id).n,1);
 assert.equal(await permit(a.delivery_id,'a',3),false);
 assert.equal(await permit(b.delivery_id,'b',1),false);
