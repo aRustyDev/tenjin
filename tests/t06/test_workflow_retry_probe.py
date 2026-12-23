@@ -1,4 +1,5 @@
 """Exercise the read-only local Miniflare retry-journal diagnostic."""
+from contextlib import closing
 import importlib.util
 import sqlite3
 import tempfile
@@ -18,7 +19,7 @@ class RetryJournalTest(unittest.TestCase):
         directory = Path(self.scratch.name) / "workflows" / "fixture"
         directory.mkdir(parents=True)
         self.path = directory / "state.sqlite"
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             db.executescript(
                 """
                 CREATE TABLE states(event INTEGER, target TEXT, metadata TEXT, groupKey TEXT);
@@ -34,7 +35,7 @@ class RetryJournalTest(unittest.TestCase):
 
     def seed(self, *, target="export-page-1-1", attempt=1, delay=10000, due=True):
         timestamp = time.time_ns() // 1_000_000 + (-60000 if due else 60000)
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             db.execute(
                 "INSERT INTO states VALUES (12, ?, json_object('attempt', ?, 'retryDelayMs', ?), 'group')",
                 (target, attempt, delay),
@@ -60,7 +61,7 @@ class RetryJournalTest(unittest.TestCase):
         first = probe.snapshot(self.scratch.name, timing=True)
         self.assertGreaterEqual(first["overdueMs"], 60000)
         self.assertTrue(first["pending"])
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("INSERT INTO priority_queue VALUES (2, 0, 0, 'group-1', 0)")
         removed = probe.snapshot(self.scratch.name, timing=True)
         self.assertEqual(removed["deadlineMs"], first["deadlineMs"])
@@ -70,7 +71,7 @@ class RetryJournalTest(unittest.TestCase):
     def test_future_retry_and_committed_removal(self):
         self.seed(due=False)
         self.assertEqual(probe.snapshot(self.scratch.name)["due"], False)
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             db.execute(
                 "INSERT INTO priority_queue (target_timestamp, entryType, hash, action) VALUES (0, 0, 'group-1', 0)"
             )
@@ -79,7 +80,7 @@ class RetryJournalTest(unittest.TestCase):
     def test_other_step_and_attempt_do_not_qualify(self):
         self.seed(target="finalize-export")
         self.assertIsNone(probe.snapshot(self.scratch.name))
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("DELETE FROM states")
             db.execute("DELETE FROM priority_queue")
         self.seed(attempt=2)
@@ -92,7 +93,7 @@ class RetryJournalTest(unittest.TestCase):
 
     def test_another_entry_type_cannot_remove_retry(self):
         self.seed()
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             db.execute(
                 "INSERT INTO priority_queue (target_timestamp, entryType, hash, action) VALUES (0, 1, 'group-1', 0)"
             )

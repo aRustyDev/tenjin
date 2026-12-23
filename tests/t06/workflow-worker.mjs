@@ -40,7 +40,7 @@ export class ExportFixture extends WorkflowEntrypoint {
       const replacement=owner!==id && this.env.RECOVER_EXPIRED==='yes';
       const injectPause=replacement && event.payload.expected?.version===0;
       const failReplacement=replacement && event.payload.expected?.fence<=Number(this.env.FAIL_REPLACEMENTS);
-      const ttl=failReplacement ? 4 : this.env.RECOVER_EXPIRED==='yes' && existing?.status==='pending' ? 7 : 300;
+      const ttl=failReplacement ? 4 : this.env.RECOVER_EXPIRED==='yes' && existing?.status==='pending' ? (this.env.WATCH ? 13 : 7) : 300;
       if (injectPause) await pauseBarrier(this.env,id,'before-claim');
       const acquired=existing?.claimOwner===owner && existing.claimExpires>clock()
         ? existing
